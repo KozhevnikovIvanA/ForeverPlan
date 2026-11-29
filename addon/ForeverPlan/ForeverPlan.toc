@@ -1,0 +1,13 @@
+## Interface: 16001
+## Title: ForeverPlan
+## Notes: AH scan export, Claude-written Plan.lua, one-press "next action" for buying, posting and crafting.
+## Author: Ivan
+## Version: 0.18.0
+## SavedVariables: ForeverPlanDB
+
+Plan.lua
+Market.lua
+Writs.lua
+Flips.lua
+Gear.lua
+Core.lua

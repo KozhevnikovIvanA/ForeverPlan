@@ -1,0 +1,1058 @@
+{
+"Elixir of Minor Force": {
+"prof": "Alchemy",
+"skill": 10,
+"src": "Trainer",
+"check": false
+},
+"Minor Arcane Elixir": {
+"prof": "Alchemy",
+"skill": 10,
+"src": "Trainer",
+"check": false
+},
+"Elixir of Minor Spirit": {
+"prof": "Alchemy",
+"skill": 15,
+"src": "Drop: Gnarlpine Gardener, Teldrassil (0.1%)",
+"check": false
+},
+"Mana Well": {
+"prof": "Alchemy",
+"skill": 20,
+"src": "Trainer",
+"check": false
+},
+"Minor Mageblood Elixir": {
+"prof": "Alchemy",
+"skill": 25,
+"src": "Drop: Young Wendigo, Dun Morogh",
+"check": false
+},
+"Minor Mender's Potion": {
+"prof": "Alchemy",
+"skill": 30,
+"src": "Drop: Gnarlpine Mystic, Teldrassil",
+"check": false
+},
+"Minor Spellblasting Potion": {
+"prof": "Alchemy",
+"skill": 35,
+"src": "Drop: Kobold Geomancer, Elwynn Forest",
+"check": false
+},
+"Minor Frenzy Potion": {
+"prof": "Alchemy",
+"skill": 40,
+"src": "Drop: Bloodfeather Harpy, Teldrassil (0.03%)",
+"check": false
+},
+"Minor Cleric's Elixir": {
+"prof": "Alchemy",
+"skill": 45,
+"src": "Drop: Murloc Forager, Elwynn Forest (0.03%)",
+"check": false
+},
+"Cerulean Dye": {
+"prof": "Alchemy",
+"skill": 50,
+"src": "Trainer",
+"check": false
+},
+"Sulfuric Acid": {
+"prof": "Alchemy",
+"skill": 50,
+"src": "Trainer",
+"check": false
+},
+"Minor Discolored Healing Potion": {
+"prof": "Alchemy",
+"skill": 50,
+"src": "Quest: Wild Hearts",
+"check": false
+},
+"Elixir of Minor Agility": {
+"prof": "Alchemy",
+"skill": 50,
+"src": "Drop: world drop, mobs 5-25",
+"check": false
+},
+"Elixir of Minor Fortitude": {
+"prof": "Alchemy",
+"skill": 50,
+"src": "Trainer",
+"check": false
+},
+"Elixir of Minor Defense": {
+"prof": "Alchemy",
+"skill": 1,
+"src": "Trainer",
+"check": false
+},
+"Elixir of Minor Strength": {
+"prof": "Alchemy",
+"skill": 40,
+"src": "Trainer",
+"check": false
+},
+"Minor Troll's Blood Elixir": {
+"prof": "Alchemy",
+"skill": 15,
+"src": "Trainer",
+"check": false
+},
+"Rage Potion": {
+"prof": "Alchemy",
+"skill": 60,
+"src": "Vendor: Xandar Goodbeard, Loch Modan; Ranik, The Barrens (limited)",
+"check": false
+},
+"Swiftness Potion": {
+"prof": "Alchemy",
+"skill": 60,
+"src": "Drop: world drop, mobs 5-25",
+"check": false
+},
+"Minor Mana Potion": {
+"prof": "Alchemy",
+"skill": 25,
+"src": "Trainer",
+"check": false
+},
+"Elixir of Lesser Spirit": {
+"prof": "Alchemy",
+"skill": 65,
+"src": "Vendor: Nina Surefire, Redridge",
+"check": false
+},
+"Minor Rejuvenation Potion": {
+"prof": "Alchemy",
+"skill": 40,
+"src": "Trainer",
+"check": false
+},
+"Lesser Mageblood Elixir": {
+"prof": "Alchemy",
+"skill": 75,
+"src": "Vendor: Nina Surefire, Redridge",
+"check": false
+},
+"Blackmouth Oil": {
+"prof": "Alchemy",
+"skill": 80,
+"src": "Trainer",
+"check": false
+},
+"Lesser Mender's Potion": {
+"prof": "Alchemy",
+"skill": 80,
+"src": "Drop: Stormscale Siren, Darkshore (0.01%)",
+"check": false
+},
+"Lesser Discolored Healing Potion": {
+"prof": "Alchemy",
+"skill": 85,
+"src": "Trainer",
+"check": false
+},
+"Lesser Spellblasting Potion": {
+"prof": "Alchemy",
+"skill": 85,
+"src": "Drop: Witchwing Windcaller, The Barrens",
+"check": false
+},
+"Lesser Frenzy Potion": {
+"prof": "Alchemy",
+"skill": 90,
+"src": "Drop: Raging Rot Hide, Silverpine Forest",
+"check": false
+},
+"Elixir of Giant Growth": {
+"prof": "Alchemy",
+"skill": 90,
+"src": "Drop: Captain Gerogg Hammertoe, The Barrens (1.2%)",
+"check": false
+},
+"Elixir of Lesser Intellect": {
+"prof": "Alchemy",
+"skill": 95,
+"src": "Vendor: Nina Surefire, Redridge",
+"check": false
+},
+"Lesser Cleric's Elixir": {
+"prof": "Alchemy",
+"skill": 95,
+"src": "Vendor: Nina Surefire, Redridge",
+"check": false
+},
+"Holy Protection Potion": {
+"prof": "Alchemy",
+"skill": 100,
+"src": "Vendor: Xandar Goodbeard, Loch Modan; Kzixx, Duskwood (limited)",
+"check": false
+},
+"Minor Magic Resistance Potion": {
+"prof": "Alchemy",
+"skill": 110,
+"src": "Drop: Grawmug, Loch Modan (0.18%)",
+"check": false
+},
+"Elixir of Spirit": {
+"prof": "Alchemy",
+"skill": 115,
+"src": "Trainer",
+"check": false
+},
+"Draught of Water Breathing": {
+"prof": "Alchemy",
+"skill": 90,
+"src": "Trainer",
+"check": false
+},
+"Elixir of Wisdom": {
+"prof": "Alchemy",
+"skill": 90,
+"src": "Trainer",
+"check": false
+},
+"Lesser Arcane Elixir": {
+"prof": "Alchemy",
+"skill": 120,
+"src": "Vendor: Nina Surefire, Redridge",
+"check": false
+},
+"Potion of Poison Cleansing": {
+"prof": "Alchemy",
+"skill": 120,
+"src": "Drop: Dal Bloodclaw, Ashenvale (0.14%)",
+"check": false
+},
+"Swim Speed Potion": {
+"prof": "Alchemy",
+"skill": 100,
+"src": "Trainer",
+"check": false
+},
+"Magenta Dye": {
+"prof": "Alchemy",
+"skill": 130,
+"src": "Trainer",
+"check": false
+},
+"Mender's Potion": {
+"prof": "Alchemy",
+"skill": 130,
+"src": "Vendor: Nina Surefire, Redridge",
+"check": false
+},
+"Discolored Healing Potion": {
+"prof": "Alchemy",
+"skill": 135,
+"src": "Trainer",
+"check": false
+},
+"Elixir of Intellect": {
+"prof": "Alchemy",
+"skill": 135,
+"src": "Trainer",
+"check": false
+},
+"Spellblasting Potion": {
+"prof": "Alchemy",
+"skill": 135,
+"src": "Vendor: Nina Surefire, Redridge",
+"check": false
+},
+"Shadow Protection Potion": {
+"prof": "Alchemy",
+"skill": 135,
+"src": "Vendor: Harklan Moongrove, Ashenvale (limited)",
+"check": false
+},
+"Fermenter": {
+"prof": "Alchemy",
+"skill": 140,
+"src": "Vendor: Happy Camper, Dun Morogh [CHECK: wiki says drop from Rath'mael, Ruins of Lordaeron]",
+"check": true
+},
+"Frenzy Potion": {
+"prof": "Alchemy",
+"skill": 140,
+"src": "Vendor: Nina Surefire, Redridge",
+"check": false
+},
+"Elixir of Lesser Agility": {
+"prof": "Alchemy",
+"skill": 140,
+"src": "Drop: Singe, Redridge Mountains (0.08%)",
+"check": false
+},
+"Lesser Mana Potion": {
+"prof": "Alchemy",
+"skill": 120,
+"src": "Trainer",
+"check": false
+},
+"Cleric's Elixir": {
+"prof": "Alchemy",
+"skill": 145,
+"src": "Trainer",
+"check": false
+},
+"Fire Oil": {
+"prof": "Alchemy",
+"skill": 130,
+"src": "Trainer",
+"check": false
+},
+"Lesser Troll's Blood Elixir": {
+"prof": "Alchemy",
+"skill": 125,
+"src": "Trainer",
+"check": false
+},
+"Elixir of Fortitude": {
+"prof": "Alchemy",
+"skill": 150,
+"src": "Trainer",
+"check": false
+},
+"Elixir of Strength": {
+"prof": "Alchemy",
+"skill": 150,
+"src": "Trainer",
+"check": false
+},
+"Elixir of Ogre Strength": {
+"prof": "Alchemy",
+"skill": 150,
+"src": "Drop: Splinter Fist Firemonger, Duskwood (3.9%)",
+"check": false
+},
+"Free Action Potion": {
+"prof": "Alchemy",
+"skill": 150,
+"src": "Vendor: Soolie Berryfizz, Dun Morogh; Ulthir, Darnassus (limited)",
+"check": false
+},
+"Elixir of Lesser Defense": {
+"prof": "Alchemy",
+"skill": 130,
+"src": "Trainer",
+"check": false
+},
+"Elixir of Fire Power": {
+"prof": "Alchemy",
+"skill": 140,
+"src": "Trainer",
+"check": false
+},
+"Elixir of Greater Spirit": {
+"prof": "Alchemy",
+"skill": 165,
+"src": "Vendor: Nina Surefire, Redridge",
+"check": false
+},
+"Shadow Oil": {
+"prof": "Alchemy",
+"skill": 165,
+"src": "Vendor: Bliztik, Duskwood (limited)",
+"check": false
+},
+"Fire Protection Potion": {
+"prof": "Alchemy",
+"skill": 165,
+"src": "Vendor: Nandar Branson, Hillsbrad Foothills (limited)",
+"check": false
+},
+"Greater Discolored Healing Potion": {
+"prof": "Alchemy",
+"skill": 175,
+"src": "Trainer",
+"check": false
+},
+"Greater Mageblood Elixir": {
+"prof": "Alchemy",
+"skill": 175,
+"src": "Vendor: Nina Surefire, Redridge",
+"check": false
+},
+"Elixir of Lesser Fortitude": {
+"prof": "Alchemy",
+"skill": 175,
+"src": "Drop: Murkgill Oracle, Stranglethorn Vale (0.06%)",
+"check": false
+},
+"Great Rage Potion": {
+"prof": "Alchemy",
+"skill": 175,
+"src": "Vendor: Ulthir, Darnassus (limited)",
+"check": false
+},
+"Mana Potion": {
+"prof": "Alchemy",
+"skill": 160,
+"src": "Trainer",
+"check": false
+},
+"Greater Mender's Potion": {
+"prof": "Alchemy",
+"skill": 180,
+"src": "Trainer",
+"check": false
+},
+"Troll's Blood Elixir": {
+"prof": "Alchemy",
+"skill": 180,
+"src": "Drop: Stromgarde Cavalryman, Arathi Highlands (0.16%)",
+"check": false
+},
+"Lesser Invisibility Potion": {
+"prof": "Alchemy",
+"skill": 165,
+"src": "Trainer",
+"check": false
+},
+"Greater Spellblasting Potion": {
+"prof": "Alchemy",
+"skill": 185,
+"src": "Vendor: Gorhak, Desolace",
+"check": false
+},
+"Draught of Water Walking": {
+"prof": "Alchemy",
+"skill": 175,
+"src": "Trainer [CHECK: metabot says recipe item]",
+"check": true
+},
+"Greater Frenzy Potion": {
+"prof": "Alchemy",
+"skill": 190,
+"src": "Vendor: Gorhak, Desolace",
+"check": false
+},
+"Frost Protection Potion": {
+"prof": "Alchemy",
+"skill": 190,
+"src": "Vendor: Drovnar Strongbrew, Arathi Highlands (limited)",
+"check": false
+},
+"Elixir of Frost Power": {
+"prof": "Alchemy",
+"skill": 190,
+"src": "Drop: Frenzied Plaguehound, Eastern Plaguelands (0.02%)",
+"check": false
+},
+"Nature Protection Potion": {
+"prof": "Alchemy",
+"skill": 190,
+"src": "Vendor: Logannas, Feralas; Glyx Brewright, STV (limited)",
+"check": false
+},
+"Greater Cleric's Elixir": {
+"prof": "Alchemy",
+"skill": 195,
+"src": "Vendor: Nina Surefire, Redridge",
+"check": false
+},
+"Potion of Predatory Senses": {
+"prof": "Alchemy",
+"skill": 195,
+"src": "Trainer",
+"check": false
+},
+"Draught of Detect Lesser Invisibility": {
+"prof": "Alchemy",
+"skill": 195,
+"src": "Drop: Witherbark Berserker, Arathi Highlands (0.14%)",
+"check": false
+},
+"Elixir of Greater Fortitude": {
+"prof": "Alchemy",
+"skill": 200,
+"src": "Vendor: Nina Surefire, Redridge",
+"check": false
+},
+"Frost Oil": {
+"prof": "Alchemy",
+"skill": 200,
+"src": "Vendor: Bro'kin, Alterac Mountains (limited)",
+"check": false
+},
+"Elixir of Agility": {
+"prof": "Alchemy",
+"skill": 185,
+"src": "Trainer",
+"check": false
+},
+"Goblin Rocket Fuel": {
+"prof": "Alchemy",
+"skill": 210,
+"src": "Crafted recipe item (Engineering)",
+"check": false
+},
+"Magic Resistance Potion": {
+"prof": "Alchemy",
+"skill": 210,
+"src": "Drop: Brutus, STV (0.2%)",
+"check": false
+},
+"Elixir of Defense": {
+"prof": "Alchemy",
+"skill": 195,
+"src": "Trainer",
+"check": false
+},
+"Lesser Stoneshield Potion": {
+"prof": "Alchemy",
+"skill": 215,
+"src": "Quest: Liquid Stone",
+"check": false
+},
+"Catseye Draught": {
+"prof": "Alchemy",
+"skill": 200,
+"src": "Trainer",
+"check": false
+},
+"Greater Mana Potion": {
+"prof": "Alchemy",
+"skill": 205,
+"src": "Trainer",
+"check": false
+},
+"Oil of Immolation": {
+"prof": "Alchemy",
+"skill": 205,
+"src": "Trainer",
+"check": false
+},
+"Restorative Potion": {
+"prof": "Alchemy",
+"skill": 210,
+"src": "Trainer",
+"check": false
+},
+"Wildvine Potion": {
+"prof": "Alchemy",
+"skill": 225,
+"src": "Drop: Zalas Witherbark, Arathi Highlands (2%)",
+"check": false
+},
+"Philosopher's Stone": {
+"prof": "Alchemy",
+"skill": 225,
+"src": "Vendor: Alchemist Pestlezugg, Tanaris",
+"check": false
+},
+"Transmute: Iron to Gold": {
+"prof": "Alchemy",
+"skill": 225,
+"src": "Vendor: Alchemist Pestlezugg, Tanaris",
+"check": false
+},
+"Transmute: Mithril to Truesilver": {
+"prof": "Alchemy",
+"skill": 225,
+"src": "Vendor: Alchemist Pestlezugg, Tanaris (limited)",
+"check": false
+},
+"Draught of Greater Water Breathing": {
+"prof": "Alchemy",
+"skill": 215,
+"src": "Trainer",
+"check": false
+},
+"Kaldorei Spider Kabob": {
+"prof": "Cooking",
+"skill": 10,
+"src": "Quest: Recipe of the Kaldorei",
+"check": false
+},
+"Peace Tea": {
+"prof": "Cooking",
+"skill": 25,
+"src": "Drop: Frostmane Seer, Dun Morogh",
+"check": false
+},
+"Skywall Souffle": {
+"prof": "Cooking",
+"skill": 25,
+"src": "Quest: Restocking the Larders",
+"check": false
+},
+"Venomous Smoothie": {
+"prof": "Cooking",
+"skill": 25,
+"src": "Vendor: Kalsey Sanden, Redridge",
+"check": false
+},
+"Tasty Raptor Bites": {
+"prof": "Cooking",
+"skill": 25,
+"src": "Drop: Sunscale Screecher, The Barrens",
+"check": false
+},
+"Beer Basted Boar Ribs": {
+"prof": "Cooking",
+"skill": 25,
+"src": "Vendor: Kendor Kabonka, Stormwind",
+"check": false
+},
+"Pincer Bites": {
+"prof": "Cooking",
+"skill": 35,
+"src": "Quest: Crab Season",
+"check": false
+},
+"Smoked Bear Meat": {
+"prof": "Cooking",
+"skill": 40,
+"src": "Vendor: Loch Modan",
+"check": false
+},
+"Fillet of Frenzy": {
+"prof": "Cooking",
+"skill": 50,
+"src": "Vendor: Laird, Darkshore",
+"check": false
+},
+"Goretusk Liver Pie": {
+"prof": "Cooking",
+"skill": 50,
+"src": "Vendor: Kendor Kabonka, Stormwind",
+"check": false
+},
+"Loch Frenzy Delight": {
+"prof": "Cooking",
+"skill": 50,
+"src": "Vendor: Khara Deepwater, Loch Modan",
+"check": false
+},
+"Blood Sausage": {
+"prof": "Cooking",
+"skill": 60,
+"src": "Vendor: Kendor Kabonka, Stormwind",
+"check": false
+},
+"Thistle Tea": {
+"prof": "Cooking",
+"skill": 60,
+"src": "Trainer",
+"check": false
+},
+"Breakfast Omelette": {
+"prof": "Cooking",
+"skill": 75,
+"src": "Drop: Dire Condor, Redridge",
+"check": false
+},
+"Twice-Spiced Raptor Slice": {
+"prof": "Cooking",
+"skill": 75,
+"src": "Trainer",
+"check": false
+},
+"Westfall Stew": {
+"prof": "Cooking",
+"skill": 75,
+"src": "Vendor: Kendor Kabonka, Stormwind",
+"check": false
+},
+"Crocolisk Steak": {
+"prof": "Cooking",
+"skill": 80,
+"src": "Vendor: Kendor Kabonka, Stormwind",
+"check": false
+},
+"Smoked Sagefish": {
+"prof": "Cooking",
+"skill": 80,
+"src": "Vendor: many (Stormwind etc.)",
+"check": false
+},
+"Cooked Crab Claw": {
+"prof": "Cooking",
+"skill": 85,
+"src": "Vendor: Kendor Kabonka, Stormwind",
+"check": false
+},
+"Savory Deviate Delight": {
+"prof": "Cooking",
+"skill": 85,
+"src": "Drop: The Barrens (very low)",
+"check": false
+},
+"Savory Whimsyfin Delight": {
+"prof": "Cooking",
+"skill": 85,
+"src": "Trainer",
+"check": false
+},
+"Boiled Clams": {
+"prof": "Cooking",
+"skill": 50,
+"src": "Trainer",
+"check": false
+},
+"Coyote Steak": {
+"prof": "Cooking",
+"skill": 50,
+"src": "Trainer",
+"check": false
+},
+"Journeyman Campfire Kit": {
+"prof": "Cooking",
+"skill": 90,
+"src": "Vendor: Happy Camper, Dun Morogh",
+"check": false
+},
+"Clam Chowder": {
+"prof": "Cooking",
+"skill": 90,
+"src": "Vendor: Kriggon Talsone, Westfall",
+"check": false
+},
+"Dig Rat Stew": {
+"prof": "Cooking",
+"skill": 90,
+"src": "Quest: Dig Rat Stew",
+"check": false
+},
+"Murloc Fin Soup": {
+"prof": "Cooking",
+"skill": 90,
+"src": "Vendor: Kendor Kabonka, Stormwind",
+"check": false
+},
+"Royal Tea": {
+"prof": "Cooking",
+"skill": 100,
+"src": "Drop: Windshear Geomancer, Stonetalon (very low)",
+"check": false
+},
+"Slimy Smoothie": {
+"prof": "Cooking",
+"skill": 100,
+"src": "Vendor: Kalsey Sanden, Redridge",
+"check": false
+},
+"Redridge Goulash": {
+"prof": "Cooking",
+"skill": 100,
+"src": "Vendor: Kendor Kabonka, Stormwind",
+"check": false
+},
+"Seasoned Wolf Kabob": {
+"prof": "Cooking",
+"skill": 100,
+"src": "Vendor: Kendor Kabonka, Stormwind",
+"check": false
+},
+"Succulent Pork Ribs": {
+"prof": "Cooking",
+"skill": 110,
+"src": "Vendor: Kendor Kabonka, Stormwind",
+"check": false
+},
+"Big Bear Steak": {
+"prof": "Cooking",
+"skill": 110,
+"src": "Vendor: Ulthaan, Ashenvale",
+"check": false
+},
+"Gooey Spider Cake": {
+"prof": "Cooking",
+"skill": 110,
+"src": "Vendor: Kendor Kabonka, Stormwind",
+"check": false
+},
+"Lean Venison": {
+"prof": "Cooking",
+"skill": 110,
+"src": "Vendor: Ulthaan, Ashenvale",
+"check": false
+},
+"Crab Cake": {
+"prof": "Cooking",
+"skill": 75,
+"src": "Trainer",
+"check": false
+},
+"Dry Pork Ribs": {
+"prof": "Cooking",
+"skill": 80,
+"src": "Trainer",
+"check": false
+},
+"Crocolisk Gumbo": {
+"prof": "Cooking",
+"skill": 120,
+"src": "Vendor: Kendor Kabonka, Stormwind",
+"check": false
+},
+"Mrrggl Smrrthle": {
+"prof": "Cooking",
+"skill": 125,
+"src": "Vendor: Kalsey Sanden, Redridge",
+"check": false
+},
+"Root Tea": {
+"prof": "Cooking",
+"skill": 125,
+"src": "Trainer",
+"check": false
+},
+"Lean Wolf Steak": {
+"prof": "Cooking",
+"skill": 125,
+"src": "Vendor: Super-Seller 680, Desolace",
+"check": false
+},
+"Curiously Tasty Omelet": {
+"prof": "Cooking",
+"skill": 130,
+"src": "Vendor: Stormwind / Arathi / STV",
+"check": false
+},
+"Cookie's Feast": {
+"prof": "Cooking",
+"skill": 140,
+"src": "Vendor: Happy Camper, Dun Morogh",
+"check": false
+},
+"Heavy Crocolisk Stew": {
+"prof": "Cooking",
+"skill": 150,
+"src": "Vendor: Ogg'marr, Dustwallow (Horde) - AH",
+"check": false
+},
+"Tasty Lion Steak": {
+"prof": "Cooking",
+"skill": 150,
+"src": "Quest: Costly Menace",
+"check": false
+},
+"Goblin Deviled Clams": {
+"prof": "Cooking",
+"skill": 125,
+"src": "Trainer",
+"check": false
+},
+"Rockscale Cod": {
+"prof": "Cooking",
+"skill": 175,
+"src": "Vendor: Darkshore / Ashenvale etc.",
+"check": false
+},
+"Giant Scrambled Eggs": {
+"prof": "Cooking",
+"skill": 175,
+"src": "Drop: Lost One Cook, Swamp of Sorrows (guaranteed)",
+"check": false
+},
+"Bear Brisket": {
+"prof": "Cooking",
+"skill": 175,
+"src": "Drop: Ashenvale Bear (very low)",
+"check": false
+},
+"Barbecued Buzzard Wing": {
+"prof": "Cooking",
+"skill": 175,
+"src": "Vendor: Narj Deepslice, Arathi Highlands",
+"check": false
+},
+"Carrion Surprise": {
+"prof": "Cooking",
+"skill": 175,
+"src": "Vendor: Desolace / Dustwallow / Swamp of Sorrows",
+"check": false
+},
+"Giant Clam Scorcho": {
+"prof": "Cooking",
+"skill": 175,
+"src": "Vendor: Kelsey Yance, STV",
+"check": false
+},
+"Hot Wolf Ribs": {
+"prof": "Cooking",
+"skill": 175,
+"src": "Vendor: Feralas",
+"check": false
+},
+"Jungle Stew": {
+"prof": "Cooking",
+"skill": 175,
+"src": "Vendor: Stranglethorn Vale",
+"check": false
+},
+"Mithril Head Trout": {
+"prof": "Cooking",
+"skill": 175,
+"src": "Vendor: Darkshore / Ashenvale etc.",
+"check": false
+},
+"Mystery Stew": {
+"prof": "Cooking",
+"skill": 175,
+"src": "Vendor: Janet Hommers, Desolace",
+"check": false
+},
+"Roast Raptor": {
+"prof": "Cooking",
+"skill": 175,
+"src": "Vendor: Arathi Highlands / Dustwallow",
+"check": false
+},
+"Sagefish Delight": {
+"prof": "Cooking",
+"skill": 175,
+"src": "Vendor: many (Stormwind etc.)",
+"check": false
+},
+"Soothing Turtle Bisque": {
+"prof": "Cooking",
+"skill": 175,
+"src": "Quest: Soothing Turtle Bisque",
+"check": false
+},
+"Calcified Smoothie": {
+"prof": "Cooking",
+"skill": 180,
+"src": "Vendor: Kalsey Sanden, Redridge",
+"check": false
+},
+"Triage Tea": {
+"prof": "Cooking",
+"skill": 180,
+"src": "Trainer",
+"check": false
+},
+"Raging Raptor Ribs": {
+"prof": "Cooking",
+"skill": 180,
+"src": "Trainer",
+"check": false
+},
+"Plain Ol' Paletusk": {
+"prof": "Cooking",
+"skill": 185,
+"src": "Vendor: Martha Wellsworth, Riverglades",
+"check": false
+},
+"Expert Campfire Kit": {
+"prof": "Cooking",
+"skill": 200,
+"src": "Trainer",
+"check": false
+},
+"Spicy Smoothie": {
+"prof": "Cooking",
+"skill": 200,
+"src": "Vendor: Kalsey Sanden, Redridge",
+"check": false
+},
+"Briny Seafood Stew": {
+"prof": "Cooking",
+"skill": 200,
+"src": "Trainer",
+"check": false
+},
+"Sunny Tea": {
+"prof": "Cooking",
+"skill": 200,
+"src": "Trainer",
+"check": false
+},
+"Dragonbreath Chili": {
+"prof": "Cooking",
+"skill": 200,
+"src": "Vendor: Dustwallow Marsh",
+"check": false
+},
+"Heavy Kodo Stew": {
+"prof": "Cooking",
+"skill": 200,
+"src": "Vendor: Janet Hommers, Desolace",
+"check": false
+},
+"Spinefin Halibut": {
+"prof": "Cooking",
+"skill": 210,
+"src": "Trainer",
+"check": false
+},
+"Goldthorn Tea": {
+"prof": "Cooking",
+"skill": 175,
+"src": "Trainer",
+"check": false
+},
+"Raptor Rouladen": {
+"prof": "Cooking",
+"skill": 225,
+"src": "Recipe item, binds on pickup; drop source unconfirmed (wow.gg says trainer) [CHECK: look at the cooking trainer]",
+"check": true
+},
+"Savory Stag Sliders": {
+"prof": "Cooking",
+"skill": 225,
+"src": "Trainer",
+"check": false
+},
+"Plated Armorfish": {
+"prof": "Cooking",
+"skill": 225,
+"src": "Trainer",
+"check": false
+},
+"Cooked Glossy Mightfish": {
+"prof": "Cooking",
+"skill": 225,
+"src": "Vendor: Kelsey Yance, STV",
+"check": false
+},
+"Filet of Redgill": {
+"prof": "Cooking",
+"skill": 225,
+"src": "Vendor: Kelsey Yance, STV",
+"check": false
+},
+"Monster Omelet": {
+"prof": "Cooking",
+"skill": 225,
+"src": "Vendor: Felwood / Winterspring",
+"check": false
+},
+"Spiced Chili Crab": {
+"prof": "Cooking",
+"skill": 225,
+"src": "Vendor: Westfall / STV / Swamp of Sorrows",
+"check": false
+},
+"Spotted Yellowtail": {
+"prof": "Cooking",
+"skill": 225,
+"src": "Vendor: Gikkix, Tanaris",
+"check": false
+},
+"Tender Wolf Steak": {
+"prof": "Cooking",
+"skill": 225,
+"src": "Vendor: Hinterlands / Tanaris",
+"check": false
+},
+"Undermine Clam Chowder": {
+"prof": "Cooking",
+"skill": 225,
+"src": "Vendor: Jabbey, Tanaris (limited)",
+"check": false
+},
+"Spider Sausage": {
+"prof": "Cooking",
+"skill": 200,
+"src": "Trainer",
+"check": false
+}
+}

@@ -1,0 +1,28 @@
+# credentials and tokens - never commit
+api/config.json
+api/token.json
+api/state.json
+**/ah_client_key*.txt
+*.key
+.env
+
+# data (local only)
+api/raw/
+api/discover/
+api/poll.log
+db/
+*.sqlite
+*.sqlite-journal
+scan-*.lua.gz
+opportunities-*.csv
+reports/
+kb/graph-*.json
+kb/favor.json
+
+# SavedVariables (contain other sellers' names)
+WTF/
+SavedVariables/
+
+# python
+__pycache__/
+*.pyc

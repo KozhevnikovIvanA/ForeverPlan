@@ -1,0 +1,17 @@
+<Bindings>
+  <Binding name="FOREVERPLAN_NEXT" header="FOREVERPLAN" category="ADDONS">
+    ForeverPlan_Next()
+  </Binding>
+  <Binding name="FOREVERPLAN_SWEEP" category="ADDONS">
+    ForeverPlan_Sweep()
+  </Binding>
+  <Binding name="FOREVERPLAN_REP" category="ADDONS">
+    ForeverPlan_Rep()
+  </Binding>
+  <Binding name="FOREVERPLAN_WRITS" category="ADDONS">
+    ForeverPlan_WritsNext()
+  </Binding>
+  <Binding name="FOREVERPLAN_REPOST" category="ADDONS">
+    ForeverPlan_RepostNext()
+  </Binding>
+</Bindings>

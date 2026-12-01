@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.40.0"
+local VERSION = "0.40.1"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6667,7 +6667,7 @@ do
 end
 
 ---------------------------------------------------------------- Builder (0.38): price a crafted item's whole chain, buy it, craft it
--- /fp bags (or /fp builder, or the launcher's Builder button). Pick the item (Runecloth Bag for now) and how many.
+-- /fp bags (or /fp builder, or the launcher's Builder button). Pick the item (Runecloth Bag, Felcloth Boots, Runecloth Shoulders) and how many.
 -- 1 Price: searches the AH for every item in the chain (raw herbs/cloth, vials, bolts, dyes, the bag itself) and for
 --   each ingredient picks the cheapest of: buy on the AH (live price), buy from a vendor, or craft it yourself.
 -- 2 Buy: one button press at a time, buys what the chain needs on the AH (then vendor items, if a vendor is cheaper).
@@ -6679,7 +6679,7 @@ do
   ns.BB = BB
   local CUT = 0.95
   local LIVE_AGE = 900   -- live prices younger than 15 minutes count as "now"
-  BB.ITEMS = { "Runecloth Bag" }   -- the picker; any recipe you know can be added here
+  BB.ITEMS = { "Runecloth Bag", "Felcloth Boots", "Runecloth Shoulders" }   -- the picker; any recipe you know can be added here
 
   local function Typ(id) return ns.PT and ns.PT.Typical(id) end
   local function Vend(id) return ns.PT and ns.PT.VendorBuy(id) end
@@ -7076,7 +7076,7 @@ do
 
   local w = MakeWin("build", function(st) return BB.Decide(st) end, "ForeverPlanBuildButton")
   local f = w.f
-  f:SetSize(680, 400)
+  f:SetSize(800, 400)
   if f.SetBackdropColor then f:SetBackdropColor(0.03, 0.03, 0.08, 0.9) end
   local function Txt(t, x, y, font)
     local l = f:CreateFontString(nil, "OVERLAY", font or "GameFontNormalSmall"); l:SetPoint("TOPLEFT", x, y); l:SetText(t); return l
@@ -7085,7 +7085,7 @@ do
   w.pickBtns = {}
   for k, name in ipairs(BB.ITEMS) do
     local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-    b:SetSize(120, 20); b:SetPoint("TOPLEFT", 44 + (k - 1) * 124, -22); b:SetText(name); b.item = name
+    b:SetSize(134, 20); b:SetPoint("TOPLEFT", 44 + (k - 1) * 138, -22); b:SetText(name); b.item = name
     b:SetScript("OnClick", function()
       local s = S()
       if s.phase ~= "price" then P("builder: finish or reset the current batch first") return end
@@ -7093,7 +7093,7 @@ do
     end)
     w.pickBtns[k] = b
   end
-  local qx = 44 + #BB.ITEMS * 124 + 10
+  local qx = 44 + #BB.ITEMS * 138 + 10
   Txt("How many", qx, -27)
   local e = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
   e:SetSize(36, 18); e:SetPoint("TOPLEFT", qx + 62, -23); e:SetAutoFocus(false)

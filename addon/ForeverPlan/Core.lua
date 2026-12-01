@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.39.0"
+local VERSION = "0.40.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -1166,6 +1166,7 @@ D.buy = function(step, st)
         Log(("buy %d x%d total %d%s"):format(id, got, best.buyout, best.grouped and " (one listing)" or ""))
         if ns.RepSpend then pcall(ns.RepSpend, id, got, best.buyout, false) end
         if ns.BB and ns.BB.Spend then pcall(ns.BB.Spend, id, got, best.buyout) end
+        if ns.WT and ns.WT.Spend then pcall(ns.WT.Spend, id, got, best.buyout) end
       end
     end }
 end
@@ -3437,6 +3438,7 @@ local function RefreshWin(w)
   if w.key == "rep" and ns.FillFavorList then local ok, err = pcall(ns.FillFavorList, w); if not ok then d = { label = "-", text = "list error: " .. tostring(err) } end end
   if w.key == "writs" and ns.FillWritList then local ok, err = pcall(ns.FillWritList, w); if not ok then d = { label = "-", text = "list error: " .. tostring(err) } end end
   if w.key == "build" and ns.FillBuildList then local ok, err = pcall(ns.FillBuildList, w); if not ok then d = { label = "-", text = "list error: " .. tostring(err) } end end
+  if w.key == "watch" and ns.FillWatchList then local ok, err = pcall(ns.FillWatchList, w); if not ok then d = { label = "-", text = "list error: " .. tostring(err) } end end
   if w.key == "pats" and ns.FillPatList then local ok, err = pcall(ns.FillPatList, w); if not ok then d = { label = "-", text = "list error: " .. tostring(err) } end end
   w.body:SetText(d.text or "")
 
@@ -4494,6 +4496,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
       Log(("bought %d x%d @%d%s"):format(pb.itemID, pb.qty, math.floor(pb.unit or 0), pb.flip and " deal" or (pb.sweep and " sweep" or "")))
       if ns.RepSpend then pcall(ns.RepSpend, pb.itemID, pb.qty, pb.qty * (pb.unit or 0), true) end
       if ns.BB and ns.BB.Spend then pcall(ns.BB.Spend, pb.itemID, pb.qty, pb.qty * (pb.unit or 0)) end
+      if ns.WT and ns.WT.Spend then pcall(ns.WT.Spend, pb.itemID, pb.qty, pb.qty * (pb.unit or 0)) end
       DB.mailIn = DB.mailIn or {}
       DB.mailIn[pb.itemID] = (DB.mailIn[pb.itemID] or 0) + (pb.qty or 0)   -- AH purchases arrive by mail
     end
@@ -7130,6 +7133,282 @@ do
   f:HookScript("OnShow", function() e:SetText(tostring(BB.Qty())) end)
 end
 
+---------------------------------------------------------------- Watch (0.40): raid-ingredient watchlist, buy only at or below your limit
+-- /fp watch (or the launcher's Watch button). Each row = an ingredient, your buy limit and how many you want to hold.
+-- One press scans the list (live AH searches); when a listing is at or below the limit, the button walks you through
+-- the buy (search, quote, confirm), never more than "Max hold" minus what you already have (bags + bank + mail).
+-- Edit: /fp watch <item> <limit> [max]   e.g.  /fp watch Dreamfoil 26s 150   /fp watch Black Lotus 12.5g 6
+--       /fp watch off <item> | on <item> | reset (back to the defaults)
+do
+  local WT = {}
+  ns.WT = WT
+  local AGE = 300            -- a search older than 5 minutes is rescanned
+  local VER = 1
+  WT.DEFAULTS = {
+    { id = 13468, lim = 125000, max = 6 },     -- Black Lotus 12.50g: every flask
+    { id = 13463, lim = 2600, max = 150 },     -- Dreamfoil 26s: caster/healer flasks, Owl, protection potions
+    { id = 8846, lim = 3000, max = 120 },      -- Gromsblood 30s: Titans, melee/tank elixirs
+    { id = 13464, lim = 1100, max = 60 },      -- Golden Sansam 11s: Elixir of the Phalanx (known)
+    { id = 8838, lim = 1450, max = 120 },      -- Sungrass 14.5s: Elixir of the Phalanx (known)
+    { id = 13465, lim = 1200, max = 60 },      -- Mountain Silversage 12s: Supreme Power, Mongoose, Owl
+    { id = 13467, lim = 1250, max = 60 },      -- Icecap 12.5s: Distilled Wisdom
+    { id = 13466, lim = 1850, max = 60 },      -- Plaguebloom 18.5s: Mongoose, Brute Force
+    { id = 8839, lim = 1700, max = 40 },       -- Blindweed 17s: Grizzly, Mageblood, Arcane Elixir
+  }
+  function WT.List()
+    if not DB.watch or DB.watchVer ~= VER then
+      DB.watch = {}
+      for _, e in ipairs(WT.DEFAULTS) do DB.watch[#DB.watch + 1] = { id = e.id, lim = e.lim, max = e.max, on = true } end
+      DB.watchVer = VER
+    end
+    return DB.watch
+  end
+  -- what you hold: bags + bank + bought but still in the mailbox
+  function WT.Held(id)
+    local n = 0
+    if C_Item and C_Item.GetItemCount then n = C_Item.GetItemCount(id, true, false) or 0
+    elseif GetItemCount then n = GetItemCount(id, true) or 0 end
+    return n + ((DB.mailIn and DB.mailIn[id]) or 0)
+  end
+  local function Age(id)
+    local s = ns.searchCache and ns.searchCache[id]
+    if s and s.rows and not s.pending then return GetTime() - (s.time or 0) end
+  end
+  -- from the last live search: cheapest unit by others, units at or below the limit and their average
+  function WT.Look(e)
+    local s = ns.searchCache and ns.searchCache[e.id]
+    if not (s and s.rows and not s.pending) then return nil end
+    local lo, q, c = nil, 0, 0
+    for _, r in ipairs(s.rows) do
+      local o = Others(r)
+      if o > 0 and r.unit and r.unit > 0 then
+        lo = lo or r.unit
+        if r.unit <= e.lim then q, c = q + o, c + o * r.unit end
+      end
+    end
+    return { lo = lo, q = q, avg = q > 0 and c / q or nil, age = GetTime() - (s.time or 0) }
+  end
+  function WT.Room(e) return math.max(0, (e.max or 0) - WT.Held(e.id)) end
+  function WT.Deal(e)
+    if not e.on or (ns.watchSkip and ns.watchSkip[e.id]) then return 0 end
+    local l = WT.Look(e)
+    if not l or l.age > AGE then return 0 end
+    return math.min(l.q, WT.Room(e))
+  end
+  -- what you paid for watch buys (for selling them later)
+  function WT.Spend(id, qty, total)
+    for _, e in ipairs(WT.List()) do
+      if e.id == id then
+        DB.watchPaid = DB.watchPaid or {}
+        local p = DB.watchPaid[id] or { q = 0, c = 0 }
+        p.q, p.c, p.t = p.q + (qty or 0), p.c + (total or 0), time()
+        DB.watchPaid[id] = p
+        return
+      end
+    end
+  end
+
+  local function StepFor(e, n)
+    ns.watchSt = ns.watchSt or {}
+    local x = ns.watchSt[e.id]
+    local key = e.lim .. ":" .. (e.max or 0)
+    if not x or x.key ~= key or x.done then
+      x = { key = key, step = { type = "buy", itemID = e.id, target = ItemCount(e.id) + n, maxUnit = e.lim, fast = false }, st = {} }
+      ns.watchSt[e.id] = x
+    end
+    return x
+  end
+
+  function WT.Decide()
+    local list = WT.List()
+    if not ns.ahOpen then
+      local n = 0
+      for _, e in ipairs(list) do if WT.Deal(e) > 0 then n = n + 1 end end
+      return { label = "(open the AH)", text = n > 0 and ("%d item(s) were under your limit at the last scan. Open the AH to buy."):format(n)
+                                                       or "Open the AH to scan your watchlist." }
+    end
+    if ns.pc and ns.pc.tag == "watch" then
+      local id = ns.pc.ids[ns.pc.i]
+      return { label = "(scanning)", text = ("Scanning %d/%d: %s"):format(ns.pc.i, #ns.pc.ids, id and ItemName(id) or "") }
+    end
+    if ns.pc then return { label = "(wait)", text = "Another window is checking prices." } end
+    -- an open buy (quote or server confirm) for a watch item keeps the button on it
+    local pb, q, qp = ns.pendingBuy, ns.quote, ns.quotePending
+    local busy = (pb and pb.itemID) or (q and q.itemID) or (qp and qp.itemID)
+    -- stale searches: one press rescans them all
+    local stale = {}
+    for _, e in ipairs(list) do
+      if e.on and WT.Room(e) > 0 then local a = Age(e.id); if not a or a > AGE then stale[#stale + 1] = e.id end end
+    end
+    for _, e in ipairs(list) do
+      local n = WT.Deal(e)
+      if n > 0 or busy == e.id then
+        local x = StepFor(e, math.max(n, 1))
+        local d = D.buy(x.step, x.st)
+        if d and d.done then
+          x.done = true
+          local s = ns.searchCache[e.id]; if s then s.stale = true; s.time = 0 end
+        elseif d and d.label and d.label:find("^Still buy") then
+          -- price moved above the limit since the scan: never raise the limit from here
+          local s = ns.searchCache[e.id]; if s then s.time = 0 end
+          x.done = true
+        else
+          d = d or {}
+          d.text = ("|cff33ff33%s at or below %s|r: %d to buy (you hold %d of %d).\n"):format(ItemName(e.id), money(e.lim), n, WT.Held(e.id), e.max)
+                   .. (d.text or "")
+          return d
+        end
+      end
+    end
+    if #stale > 0 then
+      return { label = ("Scan watchlist (%d)"):format(#stale), text = "Searches each item once and shows anything at or below your limit.",
+               run = function() ns.PriceCheck(function() ns.Refresh() end, stale, "watch", 0) end }
+    end
+    local oldest = 0
+    for _, e in ipairs(list) do local a = Age(e.id); if a and a > oldest then oldest = a end end
+    local all = {}
+    for _, e in ipairs(list) do if e.on and WT.Room(e) > 0 then all[#all + 1] = e.id end end
+    if #all == 0 then return { label = "(all full)", text = "You hold the max of everything on the list. /fp watch <item> <limit> <max> to change it." } end
+    return { label = "Rescan now", text = ("Nothing at or below your limits (last scan %d min ago). Rescans by itself after 5 min; press to rescan now."):format(math.floor(oldest / 60)),
+             run = function() ns.PriceCheck(function() ns.Refresh() end, all, "watch", 0) end }
+  end
+
+  ---------------------------------------------------------------- slash: /fp watch <item> <limit> [max]
+  local function ParseMoney(s)
+    s = (s or ""):lower():gsub("%s", "")
+    if s:match("^%d+$") then return tonumber(s) end
+    local g = tonumber(s:match("([%d%.]+)g")) or 0
+    local sv = tonumber(s:match("([%d%.]+)s")) or 0
+    local c = tonumber(s:match("([%d%.]+)c")) or 0
+    if g == 0 and sv == 0 and c == 0 then return nil end
+    return math.floor(g * 10000 + sv * 100 + c + 0.5)
+  end
+  local function FindEntry(name)
+    local lname = (name or ""):lower()
+    for _, e in ipairs(WT.List()) do if ItemName(e.id):lower() == lname or tostring(e.id) == lname then return e end end
+    for _, e in ipairs(WT.List()) do if ItemName(e.id):lower():find(lname, 1, true) then return e end end
+  end
+  function WT.Command(arg)
+    arg = arg or ""
+    if arg == "" then ns.ShowWin("watch", true) return end
+    if arg == "reset" then DB.watch = nil; WT.List(); P("watchlist back to the defaults"); ns.Refresh() return end
+    local onoff, rest = arg:match("^(o[nf]f?)%s+(.+)$")
+    if onoff then
+      local e = FindEntry(rest)
+      if not e then P("watch: no item like '" .. rest .. "' on the list") return end
+      e.on = onoff == "on"; P(("watch: %s %s"):format(ItemName(e.id), e.on and "on" or "off")); ns.Refresh() return
+    end
+    -- "<item name> <limit> [max]": the last one or two words are numbers
+    local name, lim, mx = arg:match("^(.-)%s+([%d%.]+[gsc%d%.]*)%s+(%d+)$")
+    if not name then name, lim = arg:match("^(.-)%s+([%d%.]+[gsc%d%.]*)$") end
+    local limit = lim and ParseMoney(lim)
+    if not (name and limit) then P("usage: /fp watch <item> <limit> [max]   e.g. /fp watch Dreamfoil 26s 150") return end
+    local e = FindEntry(name)
+    if not e then
+      local id = tonumber(name)
+      if not id then
+        for k, v in pairs(DB.items or {}) do if v.n and v.n:lower() == name:lower() then id = tonumber(k) break end end
+      end
+      if not id then P("watch: don't know an item called '" .. name .. "' (use its item id)") return end
+      e = { id = id, lim = limit, max = tonumber(mx) or 20, on = true }
+      table.insert(WT.List(), e)
+    end
+    e.lim, e.max, e.on = limit, tonumber(mx) or e.max, true
+    if ns.watchSt then ns.watchSt[e.id] = nil end
+    P(("watch: %s at or below %s, hold up to %d"):format(ItemName(e.id), money(e.lim), e.max))
+    ns.Refresh()
+  end
+
+  ---------------------------------------------------------------- window
+  table.insert(ORDER, "watch")
+  WIN_NAME.watch = "Watch"
+  DEFAULT_POS.watch = { "CENTER", "CENTER", 360, 60 }
+  local COLS = {
+    { k = "name", x = 22, w = 140, h = "Item" },
+    { k = "lim", x = 164, w = 60, j = "RIGHT", h = "Limit" },
+    { k = "lo", x = 226, w = 62, j = "RIGHT", h = "Cheapest" },
+    { k = "under", x = 290, w = 52, j = "RIGHT", h = "At limit" },
+    { k = "held", x = 344, w = 60, j = "RIGHT", h = "Held/max" },
+    { k = "buy", x = 406, w = 40, j = "RIGHT", h = "Buy" },
+    { k = "paid", x = 448, w = 60, j = "RIGHT", h = "Avg paid" },
+    { k = "age", x = 510, w = 36, j = "RIGHT", h = "Age" },
+  }
+  local function Row(w, i)
+    local r = w.rows[i]
+    if r then return r end
+    r = CreateFrame("Frame", nil, w.content)
+    r:SetSize(550, 20); r:SetPoint("TOPLEFT", 0, -(i - 1) * 21); r:EnableMouse(true)
+    r.bg = r:CreateTexture(nil, "BACKGROUND"); r.bg:SetAllPoints()
+    r.icon = r:CreateTexture(nil, "ARTWORK"); r.icon:SetSize(16, 16); r.icon:SetPoint("LEFT", 2, 0)
+    for _, c in ipairs(COLS) do
+      local fs = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      fs:SetPoint("LEFT", c.x, 0); fs:SetWidth(c.w); fs:SetJustifyH(c.j or "LEFT"); NoWrap(fs); r[c.k] = fs
+    end
+    r:SetScript("OnEnter", function(self)
+      local e = self.e; if not e then return end
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetItemByID(e.id)
+      GameTooltip:AddLine(("Watch: buy at or below %s, hold up to %d.\nChange: /fp watch %s <limit> <max>"):format(money(e.lim), e.max, ItemName(e.id)), 1, 0.82, 0, true)
+      GameTooltip:Show()
+    end)
+    r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    w.rows[i] = r
+    return r
+  end
+  function ns.FillWatchList(w)
+    local list = WT.List()
+    for i, e in ipairs(list) do
+      local r = Row(w, i)
+      r.e = e
+      r.icon:SetTexture(Icon(e.id))
+      r.name:SetText((e.on and "" or "|cff888888") .. ItemName(e.id))
+      r.lim:SetText(money(e.lim))
+      local l = WT.Look(e)
+      local fresh = l and l.age <= AGE
+      r.lo:SetText(l and l.lo and ((l.lo <= e.lim and "|cff33ff33" or "") .. money(math.floor(l.lo)) .. "|r") or "-")
+      r.under:SetText(l and l.q > 0 and ("|cff33ff33" .. l.q .. "|r") or (l and "0" or "-"))
+      local held = WT.Held(e.id)
+      r.held:SetText(("%d/%d"):format(held, e.max))
+      local n = WT.Deal(e)
+      r.buy:SetText(n > 0 and ("|cff33ff33" .. n .. "|r") or "")
+      local p = DB.watchPaid and DB.watchPaid[e.id]
+      r.paid:SetText(p and p.q > 0 and money(math.floor(p.c / p.q)) or "")
+      r.age:SetText(l and ((fresh and "" or "|cff888888") .. math.floor(l.age / 60) .. "m|r") or "")
+      if n > 0 then r.bg:SetColorTexture(0, 0.35, 0, 0.35) else r.bg:SetColorTexture(0, 0, 0, i % 2 == 0 and 0.15 or 0) end
+      r:Show()
+    end
+    for j = #list + 1, #w.rows do w.rows[j]:Hide() end
+    w.content:SetHeight(math.max(10, #list * 21))
+  end
+
+  local w = MakeWin("watch", function() return WT.Decide() end, "ForeverPlanWatchButton")
+  local f = w.f
+  f:SetSize(580, 330)
+  if f.SetBackdropColor then f:SetBackdropColor(0.02, 0.06, 0.03, 0.9) end
+  for _, c in ipairs(COLS) do
+    local h = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    h:SetPoint("TOPLEFT", 6 + c.x, -26); h:SetWidth(c.w); h:SetJustifyH(c.j or "LEFT"); h:SetText(c.h)
+  end
+  local sf = CreateFrame("ScrollFrame", "ForeverPlanWatchScroll", f, "UIPanelScrollFrameTemplate")
+  sf:SetPoint("TOPLEFT", 6, -40); sf:SetPoint("BOTTOMRIGHT", -28, 80)
+  local content = CreateFrame("Frame", nil, sf); content:SetSize(550, 10); sf:SetScrollChild(content)
+  w.sf, w.content, w.rows = sf, content, {}
+  w.body:ClearAllPoints(); w.body:SetPoint("BOTTOMLEFT", 8, 34); w.body:SetPoint("RIGHT", -8, 0); w.body:SetHeight(40)
+  w.doBtn:SetSize(300, 22)
+  -- Skip = leave this item alone until you reload (e.g. you don't want to buy right now)
+  w.skipBtn:SetScript("OnClick", function()
+    for _, e in ipairs(WT.List()) do
+      if WT.Deal(e) > 0 then
+        ns.watchSkip = ns.watchSkip or {}; ns.watchSkip[e.id] = true
+        ns.quote, ns.quotePending = nil, nil
+        Log("watch: skip " .. e.id); P(("watch: skipping %s until /reload"):format(ItemName(e.id)))
+        break
+      end
+    end
+    ns.Refresh()
+  end)
+  w.skipBtn:Show()
+end
+
 ---------------------------------------------------------------- Gear window: upgrades on the AH for your character
 -- Candidates come from the last full scan (every armor/weapon listing with its random-stat suffix) and your live
 -- searches. Stats are read from the item tooltips (yours from what you wear), scored with the weights in Gear.lua,
@@ -7984,7 +8263,7 @@ end
 -- Bright = open, grey = closed. /fp bar shows or hides the bar itself.
 do
   local SHORT = { plan = "Work", proj = "Project", sweep = "Deals", rep = "Rep", herbs = "Herbs", prod = "Products",
-                  writs = "Writs", flips = "Flips", gear = "Gear", repost = "Repost", pats = "Patterns", build = "Builder" }
+                  writs = "Writs", flips = "Flips", gear = "Gear", repost = "Repost", pats = "Patterns", build = "Builder", watch = "Watch" }
   local bar = CreateFrame("Frame", "ForeverPlanLauncher", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
   bar:SetFrameStrata("MEDIUM")
   if bar.SetBackdrop then
@@ -8568,6 +8847,7 @@ SlashCmdList.FOREVERPLAN = function(msg)
       GetSubZoneText() or "?", ns.ahOpen and "" or "; open the AH to apply"))
   elseif verb == "repost" then ns.RP.Command(arg)
   elseif verb == "vuhdo" or verb == "vd" then ns.VD.Command(arg)
+  elseif verb == "watch" then ns.WT.Command(arg)
   elseif msg == "replog" then ns.RepLogPrint()
   elseif msg:match("^rep %d+$") then
     local n = tonumber(msg:match("%d+"))

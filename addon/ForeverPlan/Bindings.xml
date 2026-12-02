@@ -14,4 +14,7 @@
   <Binding name="FOREVERPLAN_REPOST" category="ADDONS">
     ForeverPlan_RepostNext()
   </Binding>
+  <Binding name="FOREVERPLAN_FISH" category="ADDONS">
+    ForeverPlan_Fish()
+  </Binding>
 </Bindings>

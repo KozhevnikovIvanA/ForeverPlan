@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.41.0"
+local VERSION = "0.41.1"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -814,7 +814,6 @@ local function OnCommodityResults(id)
   ns.searchCache[id] = ns.search
   SaveSample(id, "commodity", rows)
   if ns.RepostOnResults then local okR, errR = pcall(ns.RepostOnResults, id); if not okR then Log("repost: " .. tostring(errR)) end end
-  if ns.FishOnResults then pcall(ns.FishOnResults, id) end
   ns.Refresh()
 end
 
@@ -7411,173 +7410,97 @@ do
   w.skipBtn:Show()
 end
 
----------------------------------------------------------------- Fish (0.41): catch stacks other sellers post far too cheap
--- Someone "fishes" by listing 1 unit at a silly price: careless sellers match it and their whole stack goes for
--- almost nothing. This window races for those stacks. Bind a key ("Fish: next action") and keep tapping it at the AH:
---   tap = search the next item on your list;
---   a search shows others' units at or below your limit -> a sound plays and the button says "Catch N";
---   tap = ask the server for the price of exactly those N (quote);   tap = confirm the buy.
--- Every tap is one action; nothing is searched or bought unless you press. A quote over your limit is cancelled.
--- Edit: /fp fish <item> <limit> [max]   e.g. /fp fish Oily Blackmouth 40c 200   /fp fish off|on <item>   /fp fish reset
+---------------------------------------------------------------- Fish (0.41.1): one button for underpriced Oily Blackmouth
+-- One button (key "Fish: next action"). Each click does one thing:
+--   Refresh             searches Oily Blackmouth;
+--   Buy N               when the last search (under 3 s old) shows more than 1 unit below the limit: asks the
+--                       server for the price of all of them except 1, so a cheap unit stays up as bait;
+--   Confirm N @ price   buys them (the game always needs this second click for an AH purchase).
+-- No sounds, no chat. Limit: /fp fish 50c   (default 50c).
 do
   local FI = {}
   ns.FI = FI
-  local FRESH = 3            -- a search older than 3 s is not trusted for a catch
-  local VER = 1
-  FI.DEFAULTS = {
-    { id = 6358, lim = 40, max = 200 },      -- Oily Blackmouth at or below 0.40s (market ~0.73s)
-  }
-  function FI.List()
-    if not DB.fish or DB.fishVer ~= VER then
-      DB.fish = {}
-      for _, e in ipairs(FI.DEFAULTS) do DB.fish[#DB.fish + 1] = { id = e.id, lim = e.lim, max = e.max, on = true } end
-      DB.fishVer = VER
-    end
-    return DB.fish
-  end
-  local function Held(id) return (ns.WT and ns.WT.Held and ns.WT.Held(id)) or ItemCount(id) end
-  local function Entry(id) for _, e in ipairs(FI.List()) do if e.id == id then return e end end end
-  -- others' units at or below the limit in a search no older than FRESH seconds
-  function FI.Catch(e)
-    local s = ns.searchCache and ns.searchCache[e.id]
-    if not (s and s.rows and not s.pending) or GetTime() - (s.time or 0) > FRESH then return 0, nil end
-    local n, worst = 0, nil
+  local ID, FRESH = 6358, 3
+  local function Lim() return (DB.fishLim and DB.fishLim > 0) and DB.fishLim or 50 end
+  -- units below the limit in a fresh search, minus the 1 left as bait
+  function FI.Catch()
+    local s = ns.searchCache and ns.searchCache[ID]
+    if not (s and s.rows and not s.pending) or GetTime() - (s.time or 0) > FRESH then return 0 end
+    local n, lim = 0, Lim()
     for _, r in ipairs(s.rows) do
-      if r.unit and r.unit <= e.lim then
-        local o = Others(r)
-        if o > 0 then n = n + o; worst = r.unit end
-      else break end
+      if r.unit and r.unit < lim then n = n + Others(r) else break end
     end
-    return math.min(n, math.max(0, (e.max or 0) - Held(e.id))), worst
-  end
-  -- called from the commodity search handler: alert on a catch
-  function ns.FishOnResults(id)
-    local e = Entry(id)
-    if not (e and e.on) then return end
-    local n, worst = FI.Catch(e)
-    if n > 0 then
-      if PlaySound and SOUNDKIT then pcall(PlaySound, SOUNDKIT.RAID_WARNING or 8959, "Master") end
-      P(("|cff33ff33FISH|r %s: %d at or below %s -- tap to catch"):format(ItemName(id), n, money(math.floor(worst or e.lim))))
-    end
+    return math.max(0, n - 1)
   end
   function FI.Spend(id, qty, total)
-    if not Entry(id) then return end
+    if id ~= ID then return end
     DB.fishLog = DB.fishLog or {}
-    table.insert(DB.fishLog, { t = time(), id = id, q = qty or 0, c = total or 0 })
+    table.insert(DB.fishLog, { t = time(), q = qty or 0, c = total or 0 })
     while #DB.fishLog > 200 do table.remove(DB.fishLog, 1) end
   end
-
   function FI.Decide()
-    local list = FI.List()
-    local on = {}
-    for _, e in ipairs(list) do if e.on and (e.max or 0) - Held(e.id) > 0 then on[#on + 1] = e end end
-    if not ns.ahOpen then return { label = "(open the AH)", text = "Bind a key to 'Fish: next action' and tap it at the auction house." } end
-    if #on == 0 then return { label = "(nothing to fish)", text = "Every item is off or already at its max. /fp fish <item> <limit> <max>" } end
+    local name = ItemName(ID)
+    if not ns.ahOpen then return { label = "(open the AH)", text = name .. " below " .. money(Lim()) } end
     local pb, q, qp = ns.pendingBuy, ns.quote, ns.quotePending
-    if pb and Entry(pb.itemID) then return { label = "Buying...", text = "Waiting for the server to confirm." } end
-    -- a quote for a fish item: confirm it (the price handler already cancelled anything far over the limit)
-    if q and Entry(q.itemID) then
-      local e = Entry(q.itemID)
+    if pb and pb.itemID == ID then return { label = "Buying...", text = "Waiting for the server." } end
+    if q and q.itemID == ID then
       local left = C_AuctionHouse.GetQuoteDurationRemaining and C_AuctionHouse.GetQuoteDurationRemaining()
-      if left and left <= 0 then ns.quote = nil
-      elseif q.unit > e.lim * 1.5 then
-        pcall(C_AuctionHouse.CancelCommoditiesPurchase); ns.quote = nil
+      if (left and left <= 0) or q.unit >= Lim() then
+        if q.unit >= Lim() then pcall(C_AuctionHouse.CancelCommoditiesPurchase) end
+        ns.quote = nil
       else
-        return { label = ("CONFIRM %d @ %s"):format(q.qty, money(math.floor(q.unit))),
-                 text = ("%s: %d for %s in total (limit %s each)."):format(ItemName(q.itemID), q.qty, money(q.total), money(e.lim)),
+        return { label = ("Confirm %d @ %s"):format(q.qty, money(math.floor(q.unit))),
+                 text = ("%s: %d for %s in total."):format(name, q.qty, money(q.total)),
                  run = function()
                    ns.quote = nil
-                   local sc = ns.searchCache and ns.searchCache[q.itemID]; if sc then sc.time = 0 end
+                   local sc = ns.searchCache and ns.searchCache[ID]; if sc then sc.time = 0 end
                    local t0 = GetTime()
-                   ns.pendingBuy = { st = ns.fishSt, itemID = q.itemID, qty = q.qty, unit = q.unit, t = t0 }
-                   if call(C_AuctionHouse.ConfirmCommoditiesPurchase, q.itemID, q.qty) then
-                     Log(("fish confirm %d x%d @%d"):format(q.itemID, q.qty, math.floor(q.unit)))
+                   ns.fishSt = ns.fishSt or {}
+                   ns.pendingBuy = { st = ns.fishSt, itemID = ID, qty = q.qty, unit = q.unit, t = t0 }
+                   if call(C_AuctionHouse.ConfirmCommoditiesPurchase, ID, q.qty) then
+                     Log(("fish confirm x%d @%d"):format(q.qty, math.floor(q.unit)))
                      C_Timer.After(20, function() local p = ns.pendingBuy; if p and p.t == t0 then ns.pendingBuy = nil end end)
                    else ns.pendingBuy = nil end
                  end }
       end
     end
-    if qp and Entry(qp.itemID) then
-      if GetTime() - (qp.t or 0) > 5 then ns.quotePending = nil else return { label = "(quoting...)", text = "Asking the server for the price." } end
+    if qp and qp.itemID == ID then
+      if GetTime() - (qp.t or 0) > 5 then ns.quotePending = nil else return { label = "(price check...)", text = "" } end
     end
-    -- a fresh search with a catch: quote exactly the cheap units
-    for _, e in ipairs(on) do
-      local n, worst = FI.Catch(e)
-      if n > 0 then
-        return { label = ("Catch %d %s"):format(n, ItemName(e.id)),
-                 text = ("|cff33ff33%d at or below %s|r (cheapest stack ends at %s). Tap to get the price, tap again to buy."):format(n, money(e.lim), money(math.floor(worst))),
-                 run = function()
-                   ns.fishSt = ns.fishSt or {}
-                   ns.quotePending = { itemID = e.id, qty = n, maxUnit = e.lim, t = GetTime(), st = ns.fishSt }
-                   if not call(C_AuctionHouse.StartCommoditiesPurchase, e.id, n) then ns.quotePending = nil end
-                 end }
-      end
+    local n = FI.Catch()
+    if n > 0 then
+      return { label = ("Buy %d"):format(n), text = ("%s below %s, leaving 1 up."):format(name, money(Lim())),
+               run = function()
+                 ns.fishSt = ns.fishSt or {}
+                 ns.quotePending = { itemID = ID, qty = n, maxUnit = Lim(), t = GetTime(), st = ns.fishSt }
+                 if not call(C_AuctionHouse.StartCommoditiesPurchase, ID, n) then ns.quotePending = nil end
+               end }
     end
-    -- otherwise: search the next item in rotation
-    ns.fishI = ((ns.fishI or 0) % #on) + 1
-    local e = on[ns.fishI]
-    local ready = not C_AuctionHouse.IsThrottledMessageSystemReady or C_AuctionHouse.IsThrottledMessageSystemReady()
-    local s = ns.searchCache and ns.searchCache[e.id]
+    local s = ns.searchCache and ns.searchCache[ID]
     local lo
     if s and s.rows then for _, r in ipairs(s.rows) do if Others(r) > 0 then lo = r.unit break end end end
-    return { label = (ready and "Search " or "Search (busy) ") .. ItemName(e.id),
-             text = ("Tap to search. Catch at or below %s; cheapest now %s; you hold %d of %d."):format(
-               money(e.lim), lo and money(math.floor(lo)) or "-", Held(e.id), e.max),
-             run = function() DoSearch(e.id) end }
-  end
-
-  ---------------------------------------------------------------- slash: /fp fish
-  local function ParseMoney(s)
-    s = (s or ""):lower():gsub("%s", "")
-    if s:match("^%d+$") then return tonumber(s) end
-    local g = tonumber(s:match("([%d%.]+)g")) or 0
-    local sv = tonumber(s:match("([%d%.]+)s")) or 0
-    local c = tonumber(s:match("([%d%.]+)c")) or 0
-    if g == 0 and sv == 0 and c == 0 then return nil end
-    return math.floor(g * 10000 + sv * 100 + c + 0.5)
-  end
-  local function Find(name)
-    local l = (name or ""):lower()
-    for _, e in ipairs(FI.List()) do if ItemName(e.id):lower() == l or tostring(e.id) == l then return e end end
-    for _, e in ipairs(FI.List()) do if ItemName(e.id):lower():find(l, 1, true) then return e end end
+    return { label = "Refresh", text = ("%s below %s. Cheapest: %s"):format(name, money(Lim()), lo and money(math.floor(lo)) or "-"),
+             run = function() DoSearch(ID) end }
   end
   function FI.Command(arg)
-    arg = arg or ""
+    arg = (arg or ""):lower():gsub("%s", "")
     if arg == "" then ns.ShowWin("fish", true) return end
-    if arg == "reset" then DB.fish = nil; FI.List(); P("fish list back to the defaults"); ns.Refresh() return end
-    local onoff, rest = arg:match("^(o[nf]f?)%s+(.+)$")
-    if onoff then
-      local e = Find(rest)
-      if not e then P("fish: no item like '" .. rest .. "' on the list") return end
-      e.on = onoff == "on"; P(("fish: %s %s"):format(ItemName(e.id), e.on and "on" or "off")); ns.Refresh() return
-    end
-    local name, lim, mx = arg:match("^(.-)%s+([%d%.]+[gsc%d%.]*)%s+(%d+)$")
-    if not name then name, lim = arg:match("^(.-)%s+([%d%.]+[gsc%d%.]*)$") end
-    local limit = lim and ParseMoney(lim)
-    if not (name and limit) then P("usage: /fp fish <item> <limit> [max]   e.g. /fp fish Oily Blackmouth 40c 200") return end
-    local e = Find(name)
-    if not e then
-      local id = tonumber(name)
-      if not id then for k, v in pairs(DB.items or {}) do if v.n and v.n:lower() == name:lower() then id = tonumber(k) break end end end
-      if not id then P("fish: don't know an item called '" .. name .. "' (use its item id)") return end
-      e = { id = id, lim = limit, max = tonumber(mx) or 200, on = true }
-      table.insert(FI.List(), e)
-    end
-    e.lim, e.max, e.on = limit, tonumber(mx) or e.max, true
-    P(("fish: %s at or below %s, hold up to %d"):format(ItemName(e.id), money(e.lim), e.max))
-    ns.Refresh()
+    local g = tonumber(arg:match("([%d%.]+)g")) or 0
+    local sv = tonumber(arg:match("([%d%.]+)s")) or 0
+    local c = tonumber(arg:match("([%d%.]+)c")) or (arg:match("^%d+$") and tonumber(arg)) or 0
+    local v = math.floor(g * 10000 + sv * 100 + c + 0.5)
+    if v <= 0 then P("usage: /fp fish 50c") return end
+    DB.fishLim = v; P("fish: buy " .. ItemName(ID) .. " below " .. money(v)); ns.Refresh()
   end
-
-  ---------------------------------------------------------------- window + key binding
   table.insert(ORDER, "fish")
   WIN_NAME.fish = "Fish"
   DEFAULT_POS.fish = { "CENTER", "CENTER", -360, 120 }
   BINDING_NAME_FOREVERPLAN_FISH = "Fish: next action"
   function ForeverPlan_Fish() ns.Press("fish") end
   local w = MakeWin("fish", function() return FI.Decide() end, "ForeverPlanFishButton")
-  w.f:SetSize(360, 150)
+  w.f:SetSize(300, 110)
   if w.f.SetBackdropColor then w.f:SetBackdropColor(0.02, 0.04, 0.08, 0.9) end
-  w.doBtn:SetSize(240, 24)
+  w.doBtn:SetSize(200, 26)
 end
 
 ---------------------------------------------------------------- Gear window: upgrades on the AH for your character

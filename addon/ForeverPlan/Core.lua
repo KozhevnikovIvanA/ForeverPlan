@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.41.3"
+local VERSION = "0.41.4"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -109,6 +109,26 @@ local function CharDB()
   local c = DB.chars[k]
   c.recipes = c.recipes or {}
   return c
+end
+
+-- 0.41.4: remember what is equipped (links) and the main caster stats, for gear planning
+function ns.SaveEquip()
+  local c = CharDB()
+  local eq = {}
+  for slot = 1, 19 do
+    local l = GetInventoryItemLink("player", slot)
+    if l then eq[slot] = l end
+  end
+  c.equip = eq
+  c.equipTime = time()
+  local st = {}
+  if GetSpellBonusHealing then st.heal = GetSpellBonusHealing() end
+  if GetSpellBonusDamage then st.spell = GetSpellBonusDamage(2) end
+  local _, int = UnitStat("player", 4)
+  local _, spi = UnitStat("player", 5)
+  st.int, st.spi = int, spi
+  st.mana = UnitPowerMax("player", 0)
+  c.stats = st
 end
 
 local function Log(s)
@@ -4383,6 +4403,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
   if e == "PLAYER_ENTERING_WORLD" then C_Timer.After(30, function() pcall(ns.CacheRecipeItems) end) end
   if e == "PLAYER_ENTERING_WORLD" or e == "PLAYER_LOGOUT" or e == "BAG_UPDATE_DELAYED" or e == "PLAYER_MONEY" or e == "SKILL_LINES_CHANGED" then
     Snapshot()
+    pcall(ns.SaveEquip)
     pcall(SaveWealth, e == "PLAYER_ENTERING_WORLD")
     if e == "PLAYER_LOGOUT" then local okP, errP = pcall(ns.PackForSave); if not okP then Log("pack error: " .. tostring(errP)) end end
   elseif e == "AUCTION_HOUSE_SHOW" then

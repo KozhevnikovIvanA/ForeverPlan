@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.41.2"
+local VERSION = "0.41.3"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6680,7 +6680,7 @@ do
   ns.BB = BB
   local CUT = 0.95
   local LIVE_AGE = 900   -- live prices younger than 15 minutes count as "now"
-  BB.ITEMS = { "Runecloth Bag", "Felcloth Boots", "Runecloth Shoulders", "Mooncloth Bag" }   -- the picker; any recipe you know can be added here
+  BB.ITEMS = { "Runecloth Bag", "Felcloth Boots", "Runecloth Shoulders", "Mooncloth Bag", "Gilded Gloves" }   -- the picker; any recipe you know can be added here
 
   local function Typ(id) return ns.PT and ns.PT.Typical(id) end
   local function Vend(id) return ns.PT and ns.PT.VendorBuy(id) end
@@ -7080,7 +7080,7 @@ do
 
   local w = MakeWin("build", function(st) return BB.Decide(st) end, "ForeverPlanBuildButton")
   local f = w.f
-  f:SetSize(940, 400)
+  f:SetSize(1080, 400)
   if f.SetBackdropColor then f:SetBackdropColor(0.03, 0.03, 0.08, 0.9) end
   local function Txt(t, x, y, font)
     local l = f:CreateFontString(nil, "OVERLAY", font or "GameFontNormalSmall"); l:SetPoint("TOPLEFT", x, y); l:SetText(t); return l

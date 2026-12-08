@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.41.4"
+local VERSION = "0.41.5"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6701,7 +6701,7 @@ do
   ns.BB = BB
   local CUT = 0.95
   local LIVE_AGE = 900   -- live prices younger than 15 minutes count as "now"
-  BB.ITEMS = { "Runecloth Bag", "Felcloth Boots", "Runecloth Shoulders", "Mooncloth Bag", "Gilded Gloves" }   -- the picker; any recipe you know can be added here
+  BB.ITEMS = { "Runecloth Bag", "Felcloth Boots", "Runecloth Shoulders", "Mooncloth Bag", "Gilded Gloves", "Truefaith Vestments" }   -- the picker; any recipe you know can be added here
 
   local function Typ(id) return ns.PT and ns.PT.Typical(id) end
   local function Vend(id) return ns.PT and ns.PT.VendorBuy(id) end
@@ -6850,9 +6850,10 @@ do
     local rid, prof, r = BB.Find(BB.Name())
     local res
     if not rid then res = { err = ("No recipe called '%s' in your exported recipes (open the profession window once)."):format(BB.Name()) }
-    elseif not r.learned then res = { err = ("You haven't learned %s."):format(r.name) }
     elseif not (r.reag and r.out) then res = { err = "No reagent data for this recipe yet (open the profession window once)." }
-    else res = { p = BB.Plan(rid, prof, r, BB.Qty()) } end
+    else res = { p = BB.Plan(rid, prof, r, BB.Qty()) }
+      if not r.learned then res.warn = ("You haven't learned %s yet: prices and buying only, no crafting."):format(r.name) end
+    end
     BB.cur, BB.curKey, BB.curT = res, key, GetTime()
     return res
   end
@@ -6882,7 +6883,8 @@ do
                             qty = math.floor(c.e.casts * c.e.mk.per) }
     end
     steps[#steps + 1] = { type = "craft", prof = p.prof, recipeID = p.rid, itemID = p.r.out, name = p.r.name, qty = p.n }
-    steps[#steps + 1] = { type = "post", itemID = p.r.out, qty = p.n, minUnit = math.ceil(p.unit / CUT) }
+    local bind = select(14, GetItemInfo(p.r.out))
+    if bind ~= 1 then steps[#steps + 1] = { type = "post", itemID = p.r.out, qty = p.n, minUnit = math.ceil(p.unit / CUT) } end
     return steps
   end
   function BB.Start(phase, steps, p)
@@ -6970,6 +6972,8 @@ do
       if s.phase == "buy" then
         local cs = s.craftSteps
         if not cs then local cur = BB.Current(); if not cur.p then return { label = "-", text = cur.err } end; cs = BB.CraftSteps(cur.p) end
+        local cur2 = BB.Current()
+        if cur2.warn then return { label = "New batch", text = "Buy phase done. " .. cur2.warn, run = function() BB.Reset() end } end
         return { label = "3. Start craft phase", text = "Buy phase done. Next: collect mail, craft the chain, then the item, then post (Skip the post step to keep them).",
                  run = function() BB.Start("craft", cs) end }
       end
@@ -6979,6 +6983,7 @@ do
     local cur = BB.Current()
     if cur.err then return { label = "(pick an item you know)", text = cur.err } end
     local p = cur.p
+    local warnLine = cur.warn and ("\n|cffffd100" .. cur.warn .. "|r") or ""
     if ns.pc and ns.pc.tag == "build" then
       return { label = "(searching)", text = ("Searching live prices %d/%d..."):format(ns.pc.i, #ns.pc.ids) }
     end
@@ -6992,7 +6997,7 @@ do
     local m = Mkt(p.r.out) or {}
     local text = ("Cash for the buys: %s (what's in your bags is used first). 3-day typical %s -> %s each. ~%d sold/day (%d certain).%s"):format(
       money(math.floor(p.cash)), typ and money(typ) or "?", pr(typ), math.floor(m.v or 0), math.floor(m.vl or 0),
-      nsrc == "live" and "" or "\nPrices marked * are 3-day typicals: check live prices at the AH first.")
+      nsrc == "live" and "" or "\nPrices marked * are 3-day typicals: check live prices at the AH first.") .. warnLine
     if next(p.missing) then text = text .. "\n|cffff5555Some items have no price: get them yourself or search again.|r" end
     if #stale > 0 then
       if not ns.ahOpen then return { label = ("(open the AH: %d prices to check)"):format(#stale), text = text } end
@@ -7062,7 +7067,7 @@ do
   local function M(c) return c and money(math.floor(c)) or "-" end
   local function Mark(v, pick) if not v then return "-" end return pick and ("|cff33ff33" .. M(v) .. "|r") or M(v) end
   function ns.FillBuildList(w)
-    if w.pickBtns then for _, b in ipairs(w.pickBtns) do if b.item == BB.Name() then b:LockHighlight() else b:UnlockHighlight() end end end
+    if w.pick then w.pick:SetText(BB.Name() .. "  v") end
     local cur = BB.Current()
     local rows = cur.p and BB.Rows(cur.p) or {}
     for i, x in ipairs(rows) do
@@ -7101,24 +7106,40 @@ do
 
   local w = MakeWin("build", function(st) return BB.Decide(st) end, "ForeverPlanBuildButton")
   local f = w.f
-  f:SetSize(1080, 400)
+  f:SetSize(940, 400)
   if f.SetBackdropColor then f:SetBackdropColor(0.03, 0.03, 0.08, 0.9) end
   local function Txt(t, x, y, font)
     local l = f:CreateFontString(nil, "OVERLAY", font or "GameFontNormalSmall"); l:SetPoint("TOPLEFT", x, y); l:SetText(t); return l
   end
   Txt("Make", 10, -27)
-  w.pickBtns = {}
-  for k, name in ipairs(BB.ITEMS) do
-    local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-    b:SetSize(134, 20); b:SetPoint("TOPLEFT", 44 + (k - 1) * 138, -22); b:SetText(name); b.item = name
-    b:SetScript("OnClick", function()
-      local s = S()
-      if s.phase ~= "price" then P("builder: finish or reset the current batch first") return end
-      s.name = name; BB.cur = nil; ns.Refresh()
-    end)
-    w.pickBtns[k] = b
+  -- picker: one button showing the current item; click opens a list of BB.ITEMS (0.41.5, was one button per item)
+  local pick = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+  pick:SetSize(200, 20); pick:SetPoint("TOPLEFT", 44, -22)
+  local list = CreateFrame("Frame", nil, f, BackdropTemplateMixin and "BackdropTemplate" or nil)
+  list:SetPoint("TOPLEFT", pick, "BOTTOMLEFT", 0, -2)
+  list:SetSize(200, #BB.ITEMS * 20 + 8)
+  list:SetFrameStrata("DIALOG")
+  if list.SetBackdrop then
+    list:SetBackdrop({ bgFile = "Interface/Tooltips/UI-Tooltip-Background", edgeFile = "Interface/Tooltips/UI-Tooltip-Border", edgeSize = 12,
+                       insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+    list:SetBackdropColor(0.05, 0.05, 0.1, 0.97)
   end
-  local qx = 44 + #BB.ITEMS * 138 + 10
+  list:Hide()
+  for k, name in ipairs(BB.ITEMS) do
+    local b = CreateFrame("Button", nil, list)
+    b:SetSize(192, 20); b:SetPoint("TOPLEFT", 4, -4 - (k - 1) * 20)
+    b:SetHighlightTexture("Interface/QuestFrame/UI-QuestTitleHighlight", "ADD")
+    local t = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"); t:SetPoint("LEFT", 6, 0); t:SetText(name)
+    b:SetScript("OnClick", function()
+      list:Hide()
+      local st = S()
+      if st.phase ~= "price" then P("builder: finish or reset the current batch first") return end
+      st.name = name; BB.cur = nil; ns.Refresh()
+    end)
+  end
+  pick:SetScript("OnClick", function() if list:IsShown() then list:Hide() else list:Show() end end)
+  w.pick = pick
+  local qx = 44 + 200 + 10
   Txt("How many", qx, -27)
   local e = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
   e:SetSize(36, 18); e:SetPoint("TOPLEFT", qx + 62, -23); e:SetAutoFocus(false)

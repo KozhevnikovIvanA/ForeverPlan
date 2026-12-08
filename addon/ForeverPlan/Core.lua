@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.41.5"
+local VERSION = "0.41.6"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6701,7 +6701,7 @@ do
   ns.BB = BB
   local CUT = 0.95
   local LIVE_AGE = 900   -- live prices younger than 15 minutes count as "now"
-  BB.ITEMS = { "Runecloth Bag", "Felcloth Boots", "Runecloth Shoulders", "Mooncloth Bag", "Gilded Gloves", "Truefaith Vestments" }   -- the picker; any recipe you know can be added here
+  BB.ITEMS = { "Runecloth Bag", "Felcloth Boots", "Runecloth Shoulders", "Mooncloth Bag", "Gilded Gloves", "Flask of Supreme Power", "Flask of the Titans" }   -- the picker; any recipe you know can be added here
 
   local function Typ(id) return ns.PT and ns.PT.Typical(id) end
   local function Vend(id) return ns.PT and ns.PT.VendorBuy(id) end
@@ -6842,7 +6842,7 @@ do
 
   ---------------------------------------------------------------- state: DB.bb = { phase, name, n, steps, i, st }
   local function S() DB.bb = DB.bb or { phase = "price" }; return DB.bb end
-  function BB.Name() local s = DB and DB.bb; return (s and s.name) or BB.ITEMS[1] end
+  function BB.Name() local s = DB and DB.bb; local n = s and s.name; if n then for _, x in ipairs(BB.ITEMS) do if x == n then return n end end end; return BB.ITEMS[1] end
   function BB.Qty() local s = DB and DB.bb; return math.max(1, math.floor(tonumber(s and s.n) or 5)) end
   function BB.Current()
     local key = BB.Name() .. ":" .. BB.Qty()

@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.41.7"
+local VERSION = "0.41.8"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6052,6 +6052,46 @@ do
   end
 end
 
+-- auto combat log: turns /combatlog on when you enter a dungeon or raid, and off again when you leave
+-- (only if the addon turned it on). Also switches on Advanced Combat Logging so the log has mana and HP.
+-- /fp clog on|off|auto. The file is Logs\WoWCombatLog*.txt.
+do
+  local CL = {}
+  ns.CL = CL
+  function CL.Mode() return (DB and DB.ui and DB.ui.clog) or "auto" end
+  function CL.Apply()
+    if not (DB and DB.ui and LoggingCombat) then return end
+    local m = CL.Mode()
+    local inInst, t = IsInInstance()
+    local want = (m == "on") or (m == "auto" and inInst and (t == "party" or t == "raid"))
+    local on = LoggingCombat() and true or false
+    if want and not on then
+      if GetCVar and GetCVar("advancedCombatLogging") ~= "1" then pcall(SetCVar, "advancedCombatLogging", "1") end
+      LoggingCombat(true); DB.ui.clogMine = true
+      P("combat log ON (" .. (inInst and (GetInstanceInfo and GetInstanceInfo() or t) or "forced") .. ")")
+    elseif not want and on and DB.ui.clogMine then
+      LoggingCombat(false); DB.ui.clogMine = nil
+      P("combat log off (left the instance)")
+    end
+  end
+  local f = CreateFrame("Frame")
+  for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA" }) do pcall(f.RegisterEvent, f, e) end
+  f:SetScript("OnEvent", function(_, e)
+    C_Timer.After(e == "PLAYER_ENTERING_WORLD" and 2 or 0.5, function()
+      local ok, err = pcall(CL.Apply); if not ok then Log("clog: " .. tostring(err)) end
+    end)
+  end)
+  function CL.Command(arg)
+    if arg == "on" or arg == "off" or arg == "auto" then
+      DB.ui.clog = arg
+      if arg == "off" and LoggingCombat and LoggingCombat() then LoggingCombat(false); DB.ui.clogMine = nil end
+    end
+    P(("combat log: %s (%s), now %s"):format(CL.Mode(), ({ auto = "on in dungeons and raids", on = "always on", off = "never" })[CL.Mode()] or "?",
+      (LoggingCombat and LoggingCombat()) and "recording" or "not recording"))
+    pcall(CL.Apply)
+  end
+end
+
 ---------------------------------------------------------------- Flips window: craft from cheap AH ingredients, sell to a vendor
 -- Every recipe you can learn in your professions (and, as information, every recipe the addon knows) is priced:
 -- vendor price of the output vs the ingredients (vendor items at the vendor, the rest from your live searches or the
@@ -8986,6 +9026,7 @@ SlashCmdList.FOREVERPLAN = function(msg)
       GetSubZoneText() or "?", ns.ahOpen and "" or "; open the AH to apply"))
   elseif verb == "repost" then ns.RP.Command(arg)
   elseif verb == "vuhdo" or verb == "vd" then ns.VD.Command(arg)
+  elseif verb == "clog" or verb == "combatlog" then ns.CL.Command(arg)
   elseif verb == "watch" then ns.WT.Command(arg)
   elseif verb == "fish" then ns.FI.Command(arg)
   elseif msg == "replog" then ns.RepLogPrint()

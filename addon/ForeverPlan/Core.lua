@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.42.0"
+local VERSION = "0.42.1"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6819,22 +6819,41 @@ do
       else missing[id] = (missing[id] or 0) + q end
     end
     for i = 1, #r.reag, 2 do Need(r.reag[i], r.reag[i + 1] * casts, 1) end
-    local unit = 0
-    for i = 1, #r.reag, 2 do unit = unit + (BB.Cost(r.reag[i], makers, 1, memo).c or 0) * r.reag[i + 1] end
-    unit = unit / per
-    -- cash for the buys, walking the live ladder for the quantity (else unit price x qty)
-    local cash, maxU = 0, {}
+    -- cash for the buys, walking the live price list for the WHOLE quantity (600 Dreamfoil cost more each than the
+    -- cheapest listing); if fewer are listed than needed, the rest is priced at the last listed price
+    local cash, maxU, avgU, short = 0, {}, {}, {}
     for id, q in pairs(buy) do
       local avg, last
       local age = LiveAge(id)
-      if age and age < LIVE_AGE then avg, last = LadderCost(id, 0, q) end
+      if age and age < LIVE_AGE then
+        avg, last = LadderCost(id, 0, q)
+        if not avg then
+          local got, c, lu = 0, 0, nil
+          for _, row in ipairs(Ladder(id) or {}) do local t = math.min(row[2], q - got); got, c, lu = got + t, c + t * row[1], row[1]; if got >= q then break end end
+          if lu then avg, last, short[id] = (c + (q - got) * lu) / q, lu, q - got end
+        end
+      end
       local u = avg or BB.AH(id) or 0
+      avgU[id] = avg
       cash = cash + u * q
       maxU[id] = last and math.ceil(last * 1.03) + 1 or math.ceil(u * 1.15) + 1
     end
     for id, q in pairs(vend) do cash = cash + (Vend(id) or 0) * q end
+    -- cost per item for THIS batch: everything you pay (at the depth-weighted price) plus what comes out of your
+    -- bags, valued at its unit price
+    local bagValue = 0
+    for id, n0 in pairs(init) do
+      local used = n0 - (avail[id] or n0)
+      if used > 0 then bagValue = bagValue + used * ((BB.Cost(id, makers, 1, memo).c) or 0) end
+    end
+    local made = casts * per
+    local unit = (cash + bagValue) / math.max(1, made)
+    local unit1 = 0   -- the old way: cheapest listing per ingredient, for comparison
+    for i = 1, #r.reag, 2 do unit1 = unit1 + (BB.Cost(r.reag[i], makers, 1, memo).c or 0) * r.reag[i + 1] end
+    unit1 = unit1 / per
     return { rid = rid, prof = prof, r = r, n = n, casts = casts, per = per, buy = buy, vend = vend, crafts = crafts,
-             missing = missing, init = init, need = need, unit = unit, cash = cash, maxU = maxU, memo = memo, makers = makers }
+             missing = missing, init = init, need = need, unit = unit, unit1 = unit1, cash = cash, maxU = maxU, avgU = avgU,
+             short = short, bagValue = bagValue, memo = memo, makers = makers }
   end
   local function Where(id)
     local a = DB.vendorAt and DB.vendorAt[id]
@@ -6929,8 +6948,12 @@ do
     local sell, src = BB.AH(out)
     local total = unit * n
     local G = function(c) return money(math.floor(c)) end
-    local line1 = ("|cffffd100Cost|r |cffffffff%s|r for %d (%s each)      |cffffd100Sells|r %s each%s -> |cffffffff%s|r for %d after the 5%% cut"):format(
-      G(total), n, G(unit), sell and G(sell) or "?", src == "3d" and " (3-day)" or (src == "live" and " (now)" or ""),
+    local depthNote = ""
+    if not inBatch and p and p.unit1 and p.unit > p.unit1 * 1.005 then
+      depthNote = (" |cff888888(cheapest listings would be %s each)|r"):format(G(p.unit1))
+    end
+    local line1 = ("|cffffd100Cost|r |cffffffff%s|r for %d (%s each%s)      |cffffd100Sells|r %s each%s -> |cffffffff%s|r for %d after the 5%% cut"):format(
+      G(total), n, G(unit), depthNote, sell and G(sell) or "?", src == "3d" and " (3-day)" or (src == "live" and " (now)" or ""),
       sell and G(sell * n * CUT) or "?", n)
     local line2 = ""
     if sell then
@@ -7035,8 +7058,9 @@ do
       elseif p.crafts[id] then get = math.floor(p.crafts[id].casts * p.crafts[id].mk.per)
       elseif p.missing[id] then get, how = p.missing[id], "missing" end
       local tot
-      if p.buy[id] then tot = (BB.AH(id) or 0) * get elseif p.vend[id] then tot = (Vend(id) or 0) * get end
-      rows[#rows + 1] = { id = id, depth = depth, q = p.need[id] or 0, have = p.init[id] or ItemCount(id), e = e, how = how, get = get, tot = tot }
+      if p.buy[id] then tot = (p.avgU[id] or BB.AH(id) or 0) * get elseif p.vend[id] then tot = (Vend(id) or 0) * get end
+      rows[#rows + 1] = { id = id, depth = depth, q = p.need[id] or 0, have = p.init[id] or ItemCount(id), e = e, how = how, get = get, tot = tot,
+                          avg = p.buy[id] and p.avgU[id], short = p.short[id] }
       local mk = e.mk
       if mk and how == "make" then for i = 1, #mk.reag, 2 do walk(mk.reag[i], depth + 1) end end
     end
@@ -7060,6 +7084,10 @@ do
       local e = x.e or {}
       GameTooltip:AddLine(("AH %s (%s), vendor %s, craft %s per unit."):format(e.ah and money(math.floor(e.ah)) or "-", e.ahSrc or "no price",
         e.vend and money(e.vend) or "-", e.make and money(math.floor(e.make)) or "-"), 1, 0.82, 0, true)
+      if x.avg and x.get > 0 then
+        GameTooltip:AddLine(("Buying %d: average %s each (cheapest %s)."):format(x.get, money(math.floor(x.avg)), e.ah and money(math.floor(e.ah)) or "-"), 1, 1, 1, true)
+      end
+      if x.short then GameTooltip:AddLine(("Only %d listed: the other %d are priced at the last listing."):format(x.get - x.short, x.short), 1, 0.33, 0.33, true) end
       GameTooltip:Show()
     end)
     r:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -7081,7 +7109,9 @@ do
       r.name:SetText(ItemName(x.id))
       r.q:SetText(tostring(x.q)); r.have:SetText(tostring(x.have or 0))
       local e = x.e or {}
-      local ah = e.ah and (Mark(e.ah, x.how == "ah") .. (e.ahSrc == "3d" and "|cff888888*|r" or "")) or "-"
+      -- for what you buy: the average price you'll pay for the whole quantity (tooltip has the cheapest listing)
+      local shown = (x.avg and x.get > 0) and x.avg or e.ah
+      local ah = shown and (Mark(shown, x.how == "ah") .. (e.ahSrc == "3d" and "|cff888888*|r" or "") .. (x.short and "|cffff5555!|r" or "")) or "-"
       r.ah:SetText(ah)
       r.vend:SetText(Mark(e.vend, x.how == "vendor"))
       r.make:SetText(Mark(e.make, x.how == "make"))

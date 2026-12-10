@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.41.8"
+local VERSION = "0.41.9"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6741,7 +6741,7 @@ do
   ns.BB = BB
   local CUT = 0.95
   local LIVE_AGE = 900   -- live prices younger than 15 minutes count as "now"
-  BB.ITEMS = { "Runecloth Bag", "Felcloth Boots", "Runecloth Shoulders", "Mooncloth Bag", "Gilded Gloves", "Flask of Supreme Power", "Flask of the Titans", "Belt of the Archmage" }   -- the picker; any recipe you know can be added here
+  BB.ITEMS = { "Runecloth Bag", "Felcloth Boots", "Runecloth Shoulders", "Mooncloth Bag", "Gilded Gloves", "Flask of Distilled Wisdom", "Flask of Supreme Power", "Flask of the Titans", "Belt of the Archmage" }   -- the picker; any recipe you know can be added here
 
   local function Typ(id) return ns.PT and ns.PT.Typical(id) end
   local function Vend(id) return ns.PT and ns.PT.VendorBuy(id) end

@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.41.9"
+local VERSION = "0.42.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -5829,33 +5829,22 @@ do
 end
 function ForeverPlan_WritsNext() ns.Press("writs") end
 
----------------------------------------------------------------- Repost window (0.32): your listings that fell far behind
--- Click one of your auctions in the AH "Auctions" tab (or search any item you have listed). For each of YOUR
--- listings of that item it counts the other sellers' stacks priced below it. Sitting behind up to `stacks`
--- cheaper stacks (together at most `units` units) is fine: that's one rebid. Further back than that = "far".
--- The button cancels the far listings, one press per cancel. It does NOT repost: cancelled units come back by mail
--- (deposit lost) and you post them as usual. Shown "market" = the cheapest other price once the allowed stacks are
--- skipped. Holds (no cancel) when that market is below the floor.
--- Commodities only (stackables: potions, oils, herbs). Settings: /fp repost [stacks N | units N | floor S | floor off | auto on|off]
+---------------------------------------------------------------- Repost window (0.42): cancel your lowest slot
+-- Click one of your auctions in the AH "Auctions" tab (or search any item you have listed). The window lists the
+-- rows of that item's price list that hold your units, by position (1 = front of the queue). Each press cancels
+-- ONE of your listings: the one in the lowest row (furthest back). No thresholds, no floor, no judgement.
+-- It does NOT repost: the units come back by mail (deposit lost) and you post them yourself.
+-- Commodities only (stackables). Settings: /fp repost [auto on|off | debug]
 do
   local RP = { gone = {}, skip = {} }
   ns.RP = RP
   function RP.Cfg()
     DB.ui.repost = DB.ui.repost or {}
     local c = DB.ui.repost
-    if c.stacks == nil then c.stacks = 1 end
-    if c.units == nil then c.units = 40 end
     if c.auto == nil then c.auto = true end
-    c.floor = c.floor or {}
     return c
   end
-  function RP.Floor(id)
-    local c = RP.Cfg()
-    if c.floor[id] then return c.floor[id], "set by you" end
-    local m = MedianOf(id)
-    if m then return math.floor(m * (PLRules().floorPct or 0.85)), "85% of median" end
-  end
-  -- your active listings of one item, straight from the server's owned list (furthest back first)
+  -- your active listings of one item, from the server's owned list
   function RP.Mine(id)
     local out = {}
     local n = C_AuctionHouse.GetNumOwnedAuctions and C_AuctionHouse.GetNumOwnedAuctions() or 0
@@ -5863,89 +5852,71 @@ do
       local o = C_AuctionHouse.GetOwnedAuctionInfo(i)
       if o and o.itemKey and o.itemKey.itemID == id and (o.status or 0) == 0 and o.buyoutAmount and o.auctionID and not RP.gone[o.auctionID] then
         -- buyoutAmount is the whole stack: compare per unit with the price list
-        out[#out + 1] = { aid = o.auctionID, q = o.quantity or 1, p = math.floor(o.buyoutAmount / math.max(1, o.quantity or 1) + 0.5), tl = o.timeLeftSeconds }
+        out[#out + 1] = { aid = o.auctionID, q = o.quantity or 1, p = math.floor(o.buyoutAmount / math.max(1, o.quantity or 1) + 0.5) }
       end
     end
-    table.sort(out, function(a, b) return a.p > b.p end)
     return out
+  end
+  -- the auction to cancel for one price-list row: its own auctionID if the row is all yours, otherwise one of
+  -- your owned auctions at that unit price (a row shared with other sellers)
+  local function RowTarget(r, mine, used)
+    local own = r.own or 0
+    if r.aid and own == (r.qty or own) then
+      if RP.gone[r.aid] or RP.skip[r.aid] then return nil end
+      return { aid = r.aid, q = own, p = r.unit }
+    end
+    for _, o in ipairs(mine) do
+      if o.p == r.unit and not used[o.aid] and not RP.skip[o.aid] then used[o.aid] = true return { aid = o.aid, q = o.q, p = o.p, shared = true } end
+    end
   end
   function RP.Eval(id)
     local s = Fresh(id, 120, true)
     if not (s and s.kind == "commodity" and s.rows) then return nil end
-    local c = RP.Cfg()
-    local comp = {}
-    for _, r in ipairs(s.rows) do local o = Others(r); if o > 0 and r.unit and r.unit > 0 then comp[#comp + 1] = { u = r.unit, n = o } end end
-    table.sort(comp, function(a, b) return a.u < b.u end)
-    -- repost price = first other stack you are NOT allowed to sit behind
-    local k, U, target = 0, 0, nil
-    for _, x in ipairs(comp) do
-      if k < c.stacks and U + x.n <= c.units then k, U = k + 1, U + x.n else target = x.u break end
-    end
-    local e = { comp = comp, target = target, far = {}, age = GetTime() - s.time, rowsMine = {}, noId = 0 }
-    e.floor, e.floorWhy = RP.Floor(id)
-    e.low = e.floor and target and target < e.floor
-    -- your listings come straight from the price list: each "You" row is one of your auctions and carries its
-    -- auctionID (the same one the AH's own Cancel Auction button uses). The owned-auctions list can be incomplete.
+    -- a listing still in a price list fetched 20s+ after we cancelled it: that cancel didn't happen, offer it again
     for _, r in ipairs(s.rows) do
-      local own = r.own or 0
-      -- a listing still in a price list fetched 20s+ after we cancelled it: that cancel didn't happen, offer it again
-      if own > 0 and r.aid and RP.gone[r.aid] and s.time > RP.gone[r.aid] + 20 then RP.gone[r.aid] = nil end
-      if own > 0 and r.unit then
-        local k2, U2 = 0, 0
-        for _, x in ipairs(comp) do if x.u < r.unit then k2, U2 = k2 + 1, U2 + x.n end end
-        local a = { aid = r.aid, q = own, p = r.unit, k = k2, U = U2, far = target and r.unit > target }
-        e.rowsMine[#e.rowsMine + 1] = a
-        if a.far and not (a.aid and (RP.skip[a.aid] or RP.gone[a.aid])) then
-          -- cancel only rows that are purely yours (a mixed row would need the owned list to find your auction)
-          if a.aid and own == (r.qty or own) then e.far[#e.far + 1] = a else e.noId = e.noId + 1 end
-        end
+      if (r.own or 0) > 0 and r.aid and RP.gone[r.aid] and s.time > RP.gone[r.aid] + 20 then RP.gone[r.aid] = nil end
+    end
+    local mine, used = RP.Mine(id), {}
+    local e = { rows = {}, age = GetTime() - s.time, total = #s.rows }
+    for i, r in ipairs(s.rows) do
+      if (r.own or 0) > 0 and r.unit then
+        local t = RowTarget(r, mine, used)
+        e.rows[#e.rows + 1] = { pos = i, q = r.own, qty = r.qty or r.own, p = r.unit, t = t, gone = r.aid and RP.gone[r.aid] }
       end
     end
-    table.sort(e.far, function(x, y) return x.p > y.p end)   -- furthest back first
+    -- next = the lowest row (largest position) that still has something to cancel
+    for k = #e.rows, 1, -1 do if e.rows[k].t then e.next = e.rows[k] break end end
     return e
   end
-  local function Hrs(sec) if not sec then return "?" end; return sec >= 3600 and (math.floor(sec / 3600 + 0.5) .. "h") or (math.floor(sec / 60) .. "m") end
   function RP.Decide()
     local id = RP.item
-    if not ns.ahOpen then return { label = "(AH closed)", text = "At the AH, click one of your auctions in the Auctions tab: this checks how far back your listings of that item are." } end
+    if not ns.ahOpen then return { label = "(AH closed)", text = "At the AH, click one of your auctions in the Auctions tab." } end
     if not id then return { label = "(pick an item)", text = "Click one of your auctions in the Auctions tab (or search an item you have listed)." } end
     local nm = ItemName(id)
     if Searching(id) then return { label = "Searching...", text = nm } end
     local e = RP.Eval(id)
     if not e then return { label = "Search " .. nm, text = "No fresh price list for " .. nm .. " (commodities only).", run = function() DoSearch(id) end } end
-    local c = RP.Cfg()
-    local dep = (ns.DepUnit and ns.DepUnit(id)) or 0
-    local L = {}
-    L[1] = ("|cffffd100%s|r  cheapest other %s, OK behind %d stack/%d units -> market %s, floor %s (%s)"):format(nm,
-      e.comp[1] and money(e.comp[1].u) or "none", c.stacks, c.units, e.target and money(e.target) or "-", e.floor and money(e.floor) or "none", e.floorWhy or "no median yet")
-    local nFar, uFar, nGone = 0, 0, 0
-    for i, r in ipairs(e.rowsMine) do
-      local gone = r.aid and RP.gone[r.aid]
-      local skip = r.aid and RP.skip[r.aid]
-      if r.far and not gone then nFar, uFar = nFar + 1, uFar + r.q end
-      if gone then nGone = nGone + 1 end
-      local tag = gone and "|cff888888cancelled, still on the AH list|r" or (r.far and skip) and "|cff888888skip|r" or r.far and "|cffff9933far|r" or "|cff66ff66ok|r"
-      if i <= 9 then L[#L + 1] = ("%s  %d @ %s  behind %d stacks / %d units"):format(tag, r.q, money(r.p), r.k, r.U)
-      elseif i == 10 then L[#L + 1] = ("... and %d more of yours"):format(#e.rowsMine - 9) end
+    local L = { ("|cffffd100%s|r  your rows in the price list (%d rows, 1 = front)"):format(nm, e.total) }
+    for i = #e.rows, 1, -1 do
+      local r = e.rows[i]
+      local tag = (e.next == r) and "|cffff9933next >|r" or r.gone and "|cff888888cancelled|r" or (not r.t) and "|cff888888-|r" or "      "
+      local shared = r.qty > r.q and (" (row has %d, %d others)"):format(r.qty, r.qty - r.q) or ""
+      if #e.rows - i < 10 then L[#L + 1] = ("%s  row %d: %d @ %s%s"):format(tag, r.pos, r.q, money(r.p), shared) end
     end
-    if #e.rowsMine == 0 then L[#L + 1] = "You have no listings of this item in the price list." end
-    if nFar > 0 then L[#L + 1] = ("|cffff9933Far back: %d units in %d listings.|r"):format(uFar, nFar) end
-    if e.noId > 0 then L[#L + 1] = ("%d far listings can't be cancelled from here: use the AH's Cancel Auction button."):format(e.noId) end
+    if #e.rows > 10 then L[#L + 1] = ("... and %d more rows of yours"):format(#e.rows - 10) end
+    if #e.rows == 0 then L[#L + 1] = "You have no listings of this item in the price list." end
     local text = table.concat(L, "\n")
-    if #e.far > 0 then
-      if e.low then
-        return { label = "(hold: below floor)", text = text .. ("\n|cffffaa00Hold:|r the market is %s, under your floor %s. /fp repost floor <silver> to change it."):format(money(e.target), money(e.floor)) }
-      end
-      local a, units = e.far[1], 0
-      for _, x in ipairs(e.far) do units = units + x.q end
-      return { label = ("Cancel %d @ %s  (%d left)"):format(a.q, money(a.p), #e.far),
-        text = text .. ("\nCancelling %d listings (%d units) loses ~%s of deposits; the units come back by mail. Market to repost at: %s."):format(#e.far, units, money(math.floor(dep * units)), money(e.target)),
+    local a = e.next and e.next.t
+    if a then
+      local dep = (ns.DepUnit and ns.DepUnit(id)) or 0
+      return { label = ("Cancel lowest: %d @ %s"):format(a.q, money(a.p)),
+        text = text .. ("\nCancels row %d (deposit ~%s lost, units come back by mail)."):format(e.next.pos, money(math.floor(dep * a.q))),
         run = function()
           if C_AuctionHouse.CanCancelAuction and not C_AuctionHouse.CanCancelAuction(a.aid) then P("that auction can't be cancelled right now"); RP.skip[a.aid] = true return end
           local ok = call(C_AuctionHouse.CancelAuction, a.aid)
           if ok then
             RP.gone[a.aid] = GetTime()
-            Log(("repost: cancel aid %s item %d x%d @%d (behind %d stacks/%d units, repost %d)"):format(tostring(a.aid), id, a.q, a.p, a.k, a.U, e.target or 0))
+            Log(("repost: cancel aid %s item %d x%d @%d row %d%s"):format(tostring(a.aid), id, a.q, a.p, e.next.pos, a.shared and " (shared row)" or ""))
             C_Timer.After(1, function()
               local po = (Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0
               pcall(C_AuctionHouse.QueryOwnedAuctions, { { sortOrder = po, reverseSort = false } })
@@ -5954,10 +5925,10 @@ do
           end
         end }
     end
-    if nGone > 0 then
-      return { label = ("Done: %d cancelled"):format(nGone), text = text .. "\nThe AH's own list only drops cancelled rows when it searches again: click the item again (or wait a few seconds). The units come back by mail." }
+    if #e.rows > 0 then
+      return { label = "(nothing to cancel)", text = text .. "\nAll your rows are cancelled or skipped. The AH list drops them when it searches again." }
     end
-    return { label = "All OK", text = text .. "\nNothing is far back." }
+    return { label = "(no listings)", text = text }
   end
   -- called for every commodity price list: follow the item you open in the Auctions tab
   function ns.RepostOnResults(id)
@@ -5971,32 +5942,24 @@ do
     if okM and onAuc == false and not (w and w.f:IsShown() and RP.item == id) then return end   -- Buy tab: leave it
     if RP.item ~= id then RP.skip = {} end
     RP.item = id
-    if RP.Cfg().auto and w and not w.f:IsShown() then
-      local e = RP.Eval(id)
-      if e and #e.far > 0 then ns.ShowWin("repost", true) end
-    end
+    if RP.Cfg().auto and w and not w.f:IsShown() then ns.ShowWin("repost", true) end
   end
   table.insert(ORDER, "repost")
   WIN_NAME.repost = "Repost"
   DEFAULT_POS.repost = { "CENTER", "CENTER", 360, 40 }
-  BINDING_NAME_FOREVERPLAN_REPOST = "Repost: cancel next far listing"
+  BINDING_NAME_FOREVERPLAN_REPOST = "Repost: cancel your lowest listing"
   local w = MakeWin("repost", function(st) return RP.Decide(st) end, "ForeverPlanRepostButton")
-  w.f:SetSize(440, 200)
+  w.f:SetSize(440, 220)
   if w.f.SetBackdropColor then w.f:SetBackdropColor(0.10, 0.03, 0.03, 0.9) end
   w.skipBtn:SetScript("OnClick", function()
     local e = RP.item and RP.Eval(RP.item)
-    if e and e.far[1] then RP.skip[e.far[1].aid] = true end
+    if e and e.next and e.next.t then RP.skip[e.next.t.aid] = true end
     ns.Refresh()
   end)
   function RP.Command(arg)
     local c = RP.Cfg()
     local k, v = (arg or ""):match("^(%S*)%s*(.-)$")
-    if k == "stacks" and tonumber(v) then c.stacks = math.max(0, math.floor(tonumber(v)))
-    elseif k == "units" and tonumber(v) then c.units = math.max(0, math.floor(tonumber(v)))
-    elseif k == "auto" and (v == "on" or v == "off") then c.auto = v == "on"
-    elseif k == "floor" and RP.item and v == "off" then c.floor[RP.item] = nil
-    elseif k == "floor" and RP.item and tonumber(v) then c.floor[RP.item] = math.floor(tonumber(v) * 100 + 0.5)
-    elseif k == "floor" then P("open the item in the Auctions tab first, then /fp repost floor <silver>") return
+    if k == "auto" and (v == "on" or v == "off") then c.auto = v == "on"
     elseif k == "debug" then
       local n = C_AuctionHouse.GetNumOwnedAuctions and C_AuctionHouse.GetNumOwnedAuctions() or 0
       P(("owned list: %d auctions"):format(n))
@@ -6007,10 +5970,9 @@ do
         end
       end
       return
-    elseif k ~= "" and k ~= "show" then P("/fp repost [stacks N | units N | floor <silver> | floor off | auto on|off]") return end
+    elseif k ~= "" and k ~= "show" then P("/fp repost [auto on|off | debug]") return end
     if k == "" or k == "show" then ns.ShowWin("repost", true) end
-    P(("repost: OK behind %d stack(s) totalling at most %d units; auto-open %s%s"):format(c.stacks, c.units, c.auto and "on" or "off",
-      RP.item and (", floor for " .. ItemName(RP.item) .. ": " .. (c.floor[RP.item] and money(c.floor[RP.item]) or "auto (85% of median)")) or ""))
+    P(("repost: each press cancels your lowest listing; auto-open %s"):format(c.auto and "on" or "off"))
     ns.Refresh()
   end
 end

@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.42.8"
+local VERSION = "0.42.9"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -7724,7 +7724,7 @@ do
   function SN.Cfg()
     DB.snipe = DB.snipe or {}
     local c = DB.snipe
-    c.batch = c.batch or 25; c.disc = c.disc or 0.05; c.win = c.win or 3600; c.caps = c.caps or {}
+    c.batch = c.batch or 25; c.disc = c.disc or 0.05; c.win = c.win or 3600; c.caps = c.caps or {}; c.every = c.every or 0.5
     return c
   end
   -- baseline price = the cheapest price with at least `depth` units from other sellers at or below it, so a bait
@@ -7897,7 +7897,7 @@ do
     hadDeal = deal and true or false
     if ns.pc or ns.quote or ns.quotePending or ns.pendingBuy then return end
     if ns.search and ns.search.pending and GetTime() - (ns.search.time or 0) < 3 then return end
-    if GetTime() - lastAuto < (c.every or 1) then return end
+    if GetTime() - lastAuto < (c.every or 0.5) then return end
     if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
     local pick = deal or Oldest()
     if not pick then return end
@@ -7913,7 +7913,7 @@ do
     elseif verb == "disc" and n and n >= 0 and n < 50 then c.disc = n / 100
     elseif verb == "win" and n and n >= 5 then c.win = math.floor(n * 60)
     elseif verb == "auto" then c.auto = rest ~= "off"; P("snipe: auto-refresh " .. (c.auto and "on" or "off"))
-    elseif verb == "every" and n and n >= 0.5 then c.every = n; P(("snipe: one search every %.1f s"):format(n))
+    elseif verb == "every" and n and n >= 0.2 then c.every = n; P(("snipe: one search every %.2f s"):format(n))
     elseif verb == "sound" then c.sound = rest ~= "off"; P("snipe: sound on a deal " .. (c.sound and "on" or "off"))
     elseif verb == "leave1" then c.leave1 = rest ~= "off"; P("snipe: leave 1 cheap unit up " .. (c.leave1 and "on" or "off"))
     elseif verb == "cap" then
@@ -7939,10 +7939,32 @@ do
   BINDING_NAME_FOREVERPLAN_SNIPE = "Snipe: next action"
   function ForeverPlan_Snipe() ns.Press("snipe") end
   local w = MakeWin("snipe", function() return SN.Decide() end, "ForeverPlanSnipeButton")
-  w.f:SetSize(470, 150)
+  w.f:SetSize(500, 150)
   if w.f.SetBackdropColor then w.f:SetBackdropColor(0.02, 0.06, 0.06, 0.9) end
   w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 8, -24); w.body:SetPoint("RIGHT", -8, 0); w.body:SetHeight(80)
   w.doBtn:SetSize(240, 26)
+  -- refresh interval in the window (0.42.9): seconds between auto searches, default 0.5, steps of 0.1
+  local lbl = w.f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  lbl:SetPoint("BOTTOMLEFT", 318, 14); lbl:SetText("Every")
+  local eb = CreateFrame("EditBox", nil, w.f, "InputBoxTemplate")
+  eb:SetSize(36, 18); eb:SetPoint("LEFT", lbl, "RIGHT", 8, 0); eb:SetAutoFocus(false)
+  local unit = w.f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  unit:SetPoint("LEFT", eb, "RIGHT", 2, 0); unit:SetText("s")
+  local function Show() eb:SetText(("%.1f"):format(SN.Cfg().every or 0.5)) end
+  local function Set(v)
+    v = tonumber(v)
+    if v then SN.Cfg().every = math.max(0.2, math.min(10, math.floor(v * 10 + 0.5) / 10)) end
+    Show()
+  end
+  eb:SetScript("OnEnterPressed", function() Set(eb:GetText()); eb:ClearFocus() end)
+  eb:SetScript("OnEditFocusLost", function() Set(eb:GetText()) end)
+  eb:SetScript("OnEscapePressed", function() Show(); eb:ClearFocus() end)
+  for k, d in ipairs({ -0.1, 0.1 }) do
+    local b = CreateFrame("Button", nil, w.f, "UIPanelButtonTemplate")
+    b:SetSize(22, 20); b:SetPoint("LEFT", unit, "RIGHT", 6 + (k - 1) * 24, 0); b:SetText(d < 0 and "-" or "+")
+    b:SetScript("OnClick", function() Set((SN.Cfg().every or 0.5) + d) end)
+  end
+  w.f:HookScript("OnShow", Show)
 end
 
 ---------------------------------------------------------------- Gear window: upgrades on the AH for your character

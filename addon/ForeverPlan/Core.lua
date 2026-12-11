@@ -7707,8 +7707,8 @@ end
 --   Buy N <herb>      when that search (under 5 s old) has units from other sellers at or below the limit:
 --                     asks the server for the price of N (never more than the batch still needs);
 --   Confirm N @ price buys them (the game always needs this second click). A quote above the limit is cancelled.
--- Limit per herb = baseline x (1 - discount), never above the herb's cap. Baseline = median cheapest price (other
--- sellers) over the last 60 min, from every search you make (DB.floors) plus the 5-minute history (DB.shist).
+-- Limit per herb = baseline x (1 - discount), never above the herb's cap. Baseline = median over the last 60 min of
+-- the cheapest price backed by real depth (20 Dreamfoil/Icecap, 3 Lotus from other sellers; bait singles ignored), from every search you make (DB.floors) plus the 5-minute history (DB.shist).
 -- Need = per-flask amount x batch size - what you hold (bags + bank + mail).
 -- /fp snipe | batch 25 | disc 5 | win 60 | cap <herb> 0.54g
 do
@@ -7716,9 +7716,9 @@ do
   ns.SN = SN
   local FRESH, MINPTS, MINSPAN = 5, 6, 300
   SN.HERBS = {   -- Flask of Distilled Wisdom: per flask, default cap (copper)
-    { id = 13463, per = 30, cap = 5400 },    -- Dreamfoil 0.54g
-    { id = 13467, per = 10, cap = 2000 },    -- Icecap 0.20g
-    { id = 13468, per = 1, cap = 140000 },   -- Black Lotus 14g
+    { id = 13463, per = 30, cap = 5400, depth = 20 },    -- Dreamfoil 0.54g
+    { id = 13467, per = 10, cap = 2000, depth = 20 },    -- Icecap 0.20g
+    { id = 13468, per = 1, cap = 140000, depth = 3 },    -- Black Lotus 14g
   }
   function SN.Cfg()
     DB.snipe = DB.snipe or {}
@@ -7726,13 +7726,17 @@ do
     c.batch = c.batch or 25; c.disc = c.disc or 0.05; c.win = c.win or 3600; c.caps = c.caps or {}
     return c
   end
+  -- baseline price = the cheapest price with at least `depth` units from other sellers at or below it, so a bait
+  -- listing (1 unit posted cheap to lure undercutters) doesn't drag the baseline down
   local tracked = {}
-  for _, h in ipairs(SN.HERBS) do tracked[h.id] = true end
+  for _, h in ipairs(SN.HERBS) do tracked[h.id] = h end
   -- every search of a tracked herb: note the cheapest price from other sellers (one point per 10 s, 48 h kept)
   function SN.Note(id, rows)
     if not tracked[id] or not DB or ns.ahNeutral then return end
-    local lo
-    for _, r in ipairs(rows) do if Others(r) > 0 and (r.unit or 0) > 0 then lo = r.unit break end end
+    local lo, cum = nil, 0
+    for _, r in ipairs(rows) do
+      if (r.unit or 0) > 0 then cum = cum + Others(r); if cum >= tracked[id].depth then lo = r.unit break end end
+    end
     if not lo then return end
     DB.floors = DB.floors or {}
     local L = DB.floors[id]; if not L then L = {}; DB.floors[id] = L end
@@ -7756,10 +7760,11 @@ do
       local t, body = line:match("^(%d+)|(.*)$")
       t = tonumber(t)
       if t and now - t <= win then
+        local cum, depth = 0, tracked[id] and tracked[id].depth or 1
         for lvl in body:gmatch("[^;]+") do
           local p, q, own = lvl:match("^(%d+):(%d+):(%d+)")
           p, q, own = tonumber(p), tonumber(q), tonumber(own)
-          if p and q and own and q > own then v[#v + 1] = p; t0 = t0 and math.min(t0, t) or t break end
+          if p and q and own then cum = cum + (q - own); if cum >= depth then v[#v + 1] = p; t0 = t0 and math.min(t0, t) or t break end end
         end
       end
     end

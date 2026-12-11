@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.43.4"
+local VERSION = "0.43.5"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -2759,6 +2759,7 @@ do
       return openC[id]
     end
     local plan, favor, net, up, last, why = {}, 0, 0, 0, 0, nil
+    local groups = {}   -- one per crate type + fill: what the planner window shows
     local function add(id, n, price, kind, note)
       local p = plan[id] or { id = id, qty = 0, max = 0, kind = kind, cost = 0 }
       plan[id] = p
@@ -2797,6 +2798,13 @@ do
       local n = best.bq - best.fromOwn
       if n > 0 then add(best.bid, n, best.blast, "fill") end
       if best.fromOwn > 0 then ownUsed[best.bid] = (ownUsed[best.bid] or 0) + best.fromOwn end
+      local gk = best.x.id .. ":" .. best.bname
+      local g = groups[gk]
+      if not g then
+        g = { cid = best.x.id, def = best.x.def, bname = best.bname, bid = best.bid, bq = best.bq, n = 0, cc = 0, bc = 0, own = 0, net = 0 }
+        groups[gk] = g
+      end
+      g.n, g.cc, g.bc, g.own, g.net = g.n + 1, g.cc + best.cc, g.bc + best.bc, g.own + best.fromOwn, g.net + best.cost
       favor, net, up, last = favor + best.x.def.favor, net + best.cost, up + best.cc + best.bc, best.per
       end
     end
@@ -2811,7 +2819,16 @@ do
       if p.later > 0 then later = later + 1 end
     end
     table.sort(list, function(a, b) if a.kind ~= b.kind then return a.kind == "crate" end return a.cost > b.cost end)
-    return { list = list, laterLines = later, move = move, need = need, favor = favor, net = net, up = up, per = net / favor, last = last, have = have, pend = pend, target = target, why = why }
+    local glist = {}
+    for _, g in pairs(groups) do
+      g.favor = g.n * g.def.favor
+      local pc, pf = plan[g.cid], plan[g.bid]
+      g.cceil, g.fceil = pc and pc.ceil, pf and pf.ceil
+      g.later = (pc and pc.later > 0) or (pf and pf.later > 0) or false
+      glist[#glist + 1] = g
+    end
+    table.sort(glist, function(a, b) return a.favor > b.favor end)
+    return { groups = glist, made = time(), list = list, laterLines = later, move = move, need = need, favor = favor, net = net, up = up, per = net / favor, last = last, have = have, pend = pend, target = target, why = why }
   end
 
   function ns.FavorPlanText(pl)
@@ -2826,15 +2843,17 @@ do
   end
 
   local function Running()
-    local g = DB.genPlan
+    local g = DB and DB.genPlan
     if not (g and g.active) then return false end
     local pr = CharDB().progress
     return not (pr and pr.planId == g.id and pr.step > #g.steps)
   end
 
-  local function Build(target, move)
-    local pl, why = ns.FavorPlan(target, move)
-    if not pl then P("favor project: " .. tostring(why)); return end
+  ns.FavorProjectRunning = Running
+  -- the Work-plan project from a plan made by ns.FavorPlan
+  function ns.FavorStart(pl)
+    local target = pl.target
+    if Running() then P("favor project: a project is still running in the Work tab; finish it (or /fp reset) first"); return end
     local steps = {}
     local function S(t) steps[#steps + 1] = t end
     S({ type = "note", text = ("Favor project: %d Favor target.\n%s\nAt an Alliance AH, press."):format(target, ns.FavorPlanText(pl)) })
@@ -2863,6 +2882,12 @@ do
     P(("favor project made: +%d Favor, %s net, %d steps. It's the Work plan now: press the Plan key."):format(pl.favor, money(pl.net), #steps))
     if ns.ShowWin then ns.ShowWin("plan", true) end
     ns.Refresh()
+    return true
+  end
+  local function Build(target, move)
+    local pl, why = ns.FavorPlan(target, move)
+    if not pl then P("favor project: " .. tostring(why)); return end
+    return ns.FavorStart(pl)
   end
 
   -- /fp favor <N>: live prices first when the AH is open (about 20 searches), then the project
@@ -9055,40 +9080,9 @@ do
   end)
   local clr = CreateFrame("Button", nil, f, "UIPanelButtonTemplate"); clr:SetSize(60, 22); clr:SetPoint("LEFT", deals, "RIGHT", 4, 0); clr:SetText("Clear")
   clr:SetScript("OnClick", function() w.st.queue, w.st.i, w.st.sub = nil, 1, {}; ns.Refresh() end)
-  -- 0.43.3: "Need [240] Favor, max [5]% over cheapest -> Make project"
-  local function Box(w0, txt, letters)
-    local e = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
-    e:SetSize(w0, 18); e:SetAutoFocus(false)
-    if e.SetNumeric then e:SetNumeric(true) end
-    if e.SetMaxLetters then e:SetMaxLetters(letters) end
-    e:SetText(txt)
-    e:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
-    e:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-    return e
-  end
-  -- top bar, right of the title (the bottom row is full)
-  local mk = CreateFrame("Button", nil, f, "UIPanelButtonTemplate"); mk:SetSize(100, 18); mk:SetPoint("TOPRIGHT", -30, -3); mk:SetText("Make project")
-  local l3 = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); l3:SetPoint("RIGHT", mk, "LEFT", -8, 0); l3:SetText("%")
-  local moveBox = Box(24, "5", 2); moveBox:SetPoint("RIGHT", l3, "LEFT", -2, 0)
-  local l2 = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); l2:SetPoint("RIGHT", moveBox, "LEFT", -6, 0); l2:SetText("Favor, max +")
-  local needBox = Box(40, "240", 4); needBox:SetPoint("RIGHT", l2, "LEFT", -4, 0)
-  local l1 = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); l1:SetPoint("RIGHT", needBox, "LEFT", -6, 0); l1:SetText("Need")
-  mk:SetScript("OnClick", function()
-    needBox:ClearFocus(); moveBox:ClearFocus()
-    ns.MakeFavorProject(tonumber(needBox:GetText()), tonumber(moveBox:GetText()))
-  end)
-  mk:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_TOP")
-    GameTooltip:AddLine("Favor project")
-    GameTooltip:AddLine("Total Favor you need (what you have and crates in bags count). Picks the cheapest crates and fills by walking each order book, never above the cheapest listing + max %; the rest is bought on later visits.", 1, 1, 1, true)
-    GameTooltip:Show()
-  end)
-  mk:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  -- saved values load after this file runs (DB is nil here): fill the boxes when the window opens
-  f:HookScript("OnShow", function()
-    if DB and DB.favorTarget and not needBox:HasFocus() then needBox:SetText(tostring(DB.favorTarget)) end
-    if DB and DB.favorMove and not moveBox:HasFocus() then moveBox:SetText(tostring(DB.favorMove)) end
-  end)
+  -- 0.43.5: the Favor planner has its own window
+  local mk = CreateFrame("Button", nil, f, "UIPanelButtonTemplate"); mk:SetSize(110, 18); mk:SetPoint("TOPRIGHT", -30, -3); mk:SetText("Favor planner")
+  mk:SetScript("OnClick", function() ns.ShowWin("favplan", true) end)
 
   local function Row(i)
     local r = w.rows[i]
@@ -9167,7 +9161,7 @@ end
 -- Bright = open, grey = closed. /fp bar shows or hides the bar itself.
 do
   local SHORT = { plan = "Work", proj = "Project", sweep = "Deals", rep = "Rep", herbs = "Herbs", prod = "Products",
-                  writs = "Writs", flips = "Flips", gear = "Gear", repost = "Repost", pats = "Patterns", build = "Builder", watch = "Watch", fish = "Fish" }
+                  writs = "Writs", flips = "Flips", gear = "Gear", repost = "Repost", favplan = "Favor", pats = "Patterns", build = "Builder", watch = "Watch", fish = "Fish" }
   local bar = CreateFrame("Frame", "ForeverPlanLauncher", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
   bar:SetFrameStrata("MEDIUM")
   if bar.SetBackdrop then
@@ -9690,18 +9684,182 @@ function ns.ApplyLayout(undo, which)
   if #miss > 0 then P("layout: left empty (not trained / not in bags): " .. table.concat(miss, ", ")) end
 end
 
+---------------------------------------------------------------- Favor planner window (0.43.5)
+-- Type how much Favor you need and how far above the cheapest listing you'll pay; Plan checks live prices and
+-- shows the cheapest crate + fill mix (each order book walked unit by unit); Start makes the Work-plan project.
+do
+  table.insert(ORDER, "favplan")
+  WIN_NAME.favplan = "Favor planner"
+  DEFAULT_POS.favplan = { "CENTER", "CENTER", 0, 60 }
+  local FV = { busy = false }
+  ns.FV = FV
+  local w = MakeWin("favplan", function() return FV.Decide() end, "ForeverPlanFavorPlanButton")
+  FV.w = w
+  local f = w.f
+  f:SetSize(640, 360)
+  if f.SetBackdropColor then f:SetBackdropColor(0.06, 0.03, 0.09, 0.93) end
+  w.doBtn:SetSize(300, 26)
+  w.skipBtn:Hide()
+  local function Txt(t, x, y, font, width, just)
+    local l = f:CreateFontString(nil, "OVERLAY", font or "GameFontNormalSmall")
+    l:SetPoint("TOPLEFT", x, y); l:SetText(t or "")
+    if width then l:SetWidth(width); l:SetJustifyH(just or "LEFT") end
+    if l.SetWordWrap then l:SetWordWrap(false) end
+    return l
+  end
+  local function Line(y)
+    local t = f:CreateTexture(nil, "ARTWORK"); t:SetColorTexture(1, 0.82, 0, 0.18); t:SetHeight(1)
+    t:SetPoint("TOPLEFT", 10, y); t:SetPoint("RIGHT", -10, 0)
+  end
+  local function Box(x, y, wd, letters)
+    local e = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
+    e:SetSize(wd, 20); e:SetPoint("TOPLEFT", x, y); e:SetAutoFocus(false)
+    if e.SetNumeric then e:SetNumeric(true) end
+    if e.SetMaxLetters then e:SetMaxLetters(letters) end
+    e:SetScript("OnEnterPressed", function(self) self:ClearFocus(); FV.Plan() end)
+    e:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    return e
+  end
+  local function Short(id) return (ItemName(id):gsub("^Waylaid Crate: ", "")) end
+
+  -- inputs
+  local y1 = -28
+  Txt("Favor needed", 12, y1 - 3, "GameFontNormal")
+  local needBox = Box(112, y1, 46, 4); needBox:SetText("240")
+  Txt("Pay at most", 176, y1 - 3, "GameFontNormal")
+  local moveBox = Box(266, y1, 26, 2); moveBox:SetText("5")
+  Txt("% over the cheapest listing", 296, y1 - 3, "GameFontNormal")
+  local planBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+  planBtn:SetSize(90, 22); planBtn:SetPoint("TOPRIGHT", -14, y1 + 1); planBtn:SetText("Plan")
+  planBtn:SetScript("OnClick", function() FV.Plan() end)
+  local status = Txt("", 12, -54, "GameFontHighlightSmall", 610)
+  Line(-70)
+
+  -- the plan table
+  local COLS = {
+    { k = "crate", x = 14, w = 150, h = "Crate" },
+    { k = "fill", x = 166, w = 150, h = "Fill with" },
+    { k = "n", x = 318, w = 44, j = "RIGHT", h = "Crates" },
+    { k = "fav", x = 366, w = 44, j = "RIGHT", h = "Favor" },
+    { k = "cmax", x = 414, w = 60, j = "RIGHT", h = "Crate max" },
+    { k = "fmax", x = 478, w = 60, j = "RIGHT", h = "Fill max" },
+    { k = "net", x = 542, w = 56, j = "RIGHT", h = "Net" },
+    { k = "when", x = 602, w = 30, j = "RIGHT", h = "" },
+  }
+  for _, c in ipairs(COLS) do Txt(c.h, c.x, -76, "GameFontDisableSmall", c.w, c.j) end
+  local NR = 10
+  local rows = {}
+  for i = 1, NR do
+    local r = {}
+    for _, c in ipairs(COLS) do r[c.k] = Txt("", c.x, -92 - (i - 1) * 15, "GameFontHighlightSmall", c.w, c.j) end
+    rows[i] = r
+  end
+  Line(-246)
+  local total = Txt("", 12, -254, "GameFontNormal", 610)
+  local note1 = Txt("", 12, -274, "GameFontHighlightSmall", 610)
+  local note2 = Txt("", 12, -290, "GameFontHighlightSmall", 610)
+  w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 12, -306); w.body:SetPoint("RIGHT", -10, 0); w.body:SetHeight(16)
+
+  local function Inputs()
+    local t, m = tonumber(needBox:GetText()), tonumber(moveBox:GetText())
+    return t, m
+  end
+  local function Compute()
+    local t, m = Inputs()
+    local pl, why = ns.FavorPlan(t, m)
+    FV.plan, FV.err, FV.live = pl, why, ns.ahOpen and true or false
+    ns.Refresh()
+  end
+  function FV.Plan()
+    needBox:ClearFocus(); moveBox:ClearFocus()
+    local t, m = Inputs()
+    if not t or t <= 0 then FV.plan, FV.err = nil, "Type how much Favor you need."; ns.Refresh(); return end
+    if DB then DB.favorTarget, DB.favorMove = t, m or 5 end
+    if FV.busy then return end
+    if ns.ahOpen and ns.RepCheckPrices and not ns.pc then
+      FV.busy = true
+      ns.RepCheckPrices(function() FV.busy = false; Compute() end)
+      ns.Refresh()
+    else
+      Compute()
+    end
+  end
+
+  function FV.Fill()
+    local have, pend = CurrencyByName("Merchant's Favor") or 0, PendingFavor()
+    local t = tonumber(needBox:GetText()) or 0
+    status:SetText(("You have |cffffffff%d|r Favor, |cffffffff%d|r more in crates in bags/mail.  To buy: |cffffd100%d|r."):format(have, pend, math.max(0, t - have - pend)))
+    local pl = FV.plan
+    local gl = pl and pl.groups or {}
+    for i = 1, NR do
+      local r, g = rows[i], gl[i]
+      if g then
+        r.crate:SetText(Short(g.cid))
+        r.fill:SetText(("%d %s%s"):format(g.bq, g.bname, g.own > 0 and (" |cff66ff66(%d yours)|r"):format(g.own) or ""))
+        r.n:SetText(g.n); r.fav:SetText(g.favor)
+        r.cmax:SetText(g.cceil and money(g.cceil) or "-"); r.fmax:SetText(g.fceil and money(g.fceil) or "own")
+        r.net:SetText(money(g.net)); r.when:SetText(g.later and "|cffffaa00later|r" or "|cff66ff66now|r")
+      else
+        for _, c in ipairs(COLS) do r[c.k]:SetText("") end
+      end
+    end
+    if #gl > NR then rows[NR].crate:SetText(("|cff888888+%d more crate types|r"):format(#gl - NR + 1)) end
+    if FV.busy then
+      total:SetText("|cff888888Checking live prices...|r"); note1:SetText(""); note2:SetText("")
+    elseif pl then
+      total:SetText(("+%d Favor for |cffffffff%s|r net  (|cffffffff%s|r per Favor),  %s up front"):format(pl.favor, money(pl.net), money(math.floor(pl.per)), money(pl.up)))
+      local age = math.floor((time() - (pl.made or time())) / 60)
+      note1:SetText(("Never more than %d%% over each item's cheapest listing. Prices: %s, %d min ago. Net = after the silver each crate pays back."):format(
+        math.floor(pl.move * 100 + 0.5), FV.live and "live search" or "last full scan", age))
+      if pl.favor < pl.need then
+        note2:SetText(("|cffff5555Short by %d Favor: %s.|r"):format(pl.need - pl.favor, tostring(pl.why)))
+      elseif pl.laterLines > 0 then
+        note2:SetText("|cffffaa00'later' rows: not enough listed under the max right now. The project buys what is there, then waits: Re-search on a later visit.|r")
+      else
+        note2:SetText("|cff66ff66Everything is listed under the max right now.|r")
+      end
+    else
+      for i = 1, NR do for _, c in ipairs(COLS) do rows[i][c.k]:SetText("") end end
+      total:SetText(FV.err and ("|cffffaa00" .. FV.err .. "|r") or "|cff888888Type the Favor you need and press Plan (at the AH for live prices).|r")
+      note1:SetText(""); note2:SetText("")
+    end
+  end
+
+  function FV.Decide()
+    pcall(FV.Fill)
+    if FV.busy then
+      local pc = ns.pc
+      return { label = pc and ("Searching %d/%d..."):format(pc.i or 0, #(pc.ids or {})) or "Searching...", text = "" }
+    end
+    if ns.FavorProjectRunning and ns.FavorProjectRunning() then
+      return { label = "Open the Work plan", text = "A project is running in the Work tab: press the Plan key there.", run = function() ns.ShowWin("plan", true) end }
+    end
+    local pl = FV.plan
+    if not pl then return { label = "Plan", text = ns.ahOpen and "" or "At the AH the plan uses live prices.", run = FV.Plan } end
+    if time() - (pl.made or 0) > 600 then return { label = "Re-plan (prices over 10 min old)", text = "", run = FV.Plan } end
+    return { label = ("Start project: +%d Favor"):format(pl.favor), text = "Makes the Work-plan project: buy, mailbox, fill, hand in at Marcy Baker.",
+             run = function() if ns.FavorStart(pl) then FV.plan = nil end end }
+  end
+  f:HookScript("OnShow", function()
+    if DB and DB.favorTarget and not needBox:HasFocus() then needBox:SetText(tostring(DB.favorTarget)) end
+    if DB and DB.favorMove and not moveBox:HasFocus() then moveBox:SetText(tostring(DB.favorMove)) end
+    pcall(FV.Fill)
+  end)
+end
+
 SLASH_FOREVERPLAN1 = "/fp"
 SlashCmdList.FOREVERPLAN = function(msg)
   msg = (msg or ""):lower():match("^%s*(.-)%s*$")
   local verb, arg = msg:match("^(%S+)%s*(.*)$")
-  local WK = { plan = "plan", sweep = "sweep", rep = "rep", favor = "rep", favour = "rep", writs = "writs", flips = "flips", gear = "gear", repost = "repost" }
+  local WK = { plan = "plan", sweep = "sweep", rep = "rep", favor = "favplan", favour = "favplan", favplan = "favplan", planner = "favplan", writs = "writs", flips = "flips", gear = "gear", repost = "repost" }
   if (verb == "show" or verb == "hide") and arg ~= "" and arg ~= "all" then
     if WK[arg] then ns.ShowWin(WK[arg], verb == "show") else P("windows: plan, sweep, rep, writs") end
     return
   end
   if msg == "scan" then ns.StartScan()
   elseif msg == "sweep" then ns.Press("sweep")
-  elseif msg == "rep" or msg == "favor" or msg == "favour" then ns.Press("rep")
+  elseif msg == "rep" then ns.Press("rep")
+  elseif msg == "favor" or msg == "favour" then ns.ShowWin("favplan", true)
   elseif (verb == "favor" or verb == "favour") and tonumber((arg or ""):match("^(%S+)")) then
     local a1, a2 = arg:match("^(%S+)%s*(%S*)")
     ns.MakeFavorProject(tonumber(a1), tonumber(a2))

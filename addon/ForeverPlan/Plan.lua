@@ -122,6 +122,13 @@ ForeverPlan_Policy = {
       { crate = "Waylaid Crate: Expert Ore", favor = 15, silver = 750, bundles = { {"Gold Ore", 10}, {"Mithril Ore", 20} } },
       { crate = "Waylaid Crate: Expert Textiles", favor = 15, silver = 750, bundles = { {"Mageweave Cloth", 40}, {"Heavy Leather", 20} } },
       { crate = "Waylaid Crate: Expert Ingots", favor = 30, silver = 1500, bundles = { {"Mithril Bar", 20}, {"Steel Bar", 15}, {"Gold Bar", 10} } },
+      -- 0.43.5: the rest of the crate types (Favor by tier: gathered 5/10/15, crafted 10/20/30; Parts and Artisan not confirmed)
+      { crate = "Waylaid Crate: Journeyman Fabrics", favor = 20, silver = 1000, bundles = { {"Bolt of Woolen Cloth", 6}, {"Bolt of Silk Cloth", 10}, {"Cured Medium Hide", 2} } },
+      { crate = "Waylaid Crate: Expert Fabrics", favor = 30, silver = 1500, bundles = { {"Bolt of Mageweave", 8}, {"Cured Heavy Hide", 2} } },
+      { crate = "Waylaid Crate: Expert Curiosities", favor = 15, silver = 750,
+        bundles = { {"Vision Dust", 20}, {"Greater Mystic Essence", 4}, {"Small Radiant Shard", 6}, {"Large Radiant Shard", 2} } },
+      { crate = "Waylaid Crate: Flowering Expert Herbs", favor = 15, silver = 750,
+        bundles = { {"Wintersbite", 10}, {"Firebloom", 10}, {"Purple Lotus", 20}, {"Arthas' Tears", 10} } },
     },
   },
 

@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.43.2"
+local VERSION = "0.43.3"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -2711,6 +2711,174 @@ function ns.MakeRepProject(rep)
   P(("rep project made: +%d rep, %d steps. It's now the Work plan: press the Plan key (Work tab)."):format(units * 50, #steps))
   if ns.ShowWin then ns.ShowWin("plan", true) end
   ns.Refresh()
+end
+
+-- Favor project (0.43.3): "I need N Favor" -> the cheapest mix of Waylaid Crates and fills, walking each order book
+-- (every next crate and every next fill unit at its real listed price, so a deep cheap stack beats a thin cheaper one
+-- and the mix moves to the next crate type when the first one's cheap listings run out), then a Work-plan project:
+-- buy, mailbox, fill, hand in at Marcy Baker. Fills you already own are used first (counted at no cost).
+-- Increments: no item is bought above its cheapest listing + `move`% (default 5%). What the book doesn't hold
+-- under that ceiling now is planned at the ceiling and bought later: the buy step takes what is listed at or under
+-- the ceiling, then HOLDs; Re-search on a later visit (or Skip) when sellers have refilled.
+do
+  -- returns plan or nil, why. plan = { list, need, favor, net, up, per, last, have, pend }
+  function ns.FavorPlan(target, move)
+    move = (move or DB.favorMove or 5) / 100
+    nameIndex = nil
+    local have, pend = CurrencyByName("Merchant's Favor") or 0, PendingFavor()
+    local need = (target or 0) - have - pend
+    if need <= 0 then return nil, ("You have %d Favor and %d coming from crates in bags/mail: %d covered."):format(have, pend, target or 0) end
+    local capF = ((Policy().receipts or {}).capPerFavor) or 300
+    local budget = math.floor(GetMoney() * 0.6)
+    local rowsC, used, ownUsed = {}, {}, {}
+    local depth, ceilP, openC = {}, {}, {}
+    -- phase 1: the order book cut at floor * (1 + move) (what can be bought now without moving the price);
+    -- phase 2, only if that runs out: plus an open-ended "later" row at the ceiling (bought on later visits)
+    local phase = 1
+    local function cut(id)
+      if not rowsC[id] then
+        local r, t, n = ScanRows(id), {}, 0
+        if r[1] then
+          local c = r[1][1] * (1 + move)
+          for _, x in ipairs(r) do if x[1] <= c then t[#t + 1] = x; n = n + x[2] end end
+          depth[id], ceilP[id] = n, c
+        end
+        rowsC[id] = t
+      end
+      return rowsC[id]
+    end
+    local function rows(id)
+      local t = cut(id)
+      if phase == 1 or not ceilP[id] then return t end
+      if not openC[id] then
+        local o = {}
+        for k, x in ipairs(t) do o[k] = x end
+        o[#o + 1] = { ceilP[id], 1e9 }
+        openC[id] = o
+      end
+      return openC[id]
+    end
+    local plan, favor, net, up, last, why = {}, 0, 0, 0, 0, nil
+    local function add(id, n, price, kind, note)
+      local p = plan[id] or { id = id, qty = 0, max = 0, kind = kind, cost = 0 }
+      plan[id] = p
+      p.qty, p.max, p.cost = p.qty + n, math.max(p.max, price), p.cost + n * price
+      if note then p.fills = p.fills or {}; p.fills[note] = (p.fills[note] or 0) + 1 end
+      used[id] = (used[id] or 0) + n
+    end
+    while favor < need do
+      local best
+      for _, x in ipairs(FillDefs()) do
+        local cc = TakeCost(rows(x.id), used[x.id] or 0, 1)
+        if cc then
+          for _, bd in ipairs(x.def.bundles) do
+            local bid = IdByName(bd[1])
+            if bid then
+              local fromOwn = math.min(math.max(ItemCount(bid) - (ownUsed[bid] or 0), 0), bd[2])
+              local bc, blast = TakeCost(rows(bid), used[bid] or 0, bd[2] - fromOwn)
+              if bc then
+                local cost = cc + bc - (x.def.silver or 0)
+                local per = cost / x.def.favor
+                if not best or per < best.per then
+                  best = { per = per, x = x, bid = bid, bq = bd[2], fromOwn = fromOwn, cc = cc, bc = bc, blast = blast or 0, bname = bd[1], cost = cost }
+                end
+              end
+            end
+          end
+        end
+      end
+      if not best and phase == 1 then phase = 2
+      elseif not best then why = "no more crates with a listed fill"; break end
+      if not best then -- phase just switched: look again with the "later" rows
+      else
+      if best.per > capF then why = ("the next Favor would cost %s each (cap %s)"):format(money(best.per), money(capF)); break end
+      if up + best.cc + best.bc > budget then why = ("60%% of your gold (%s) reached"):format(money(budget)); break end
+      add(best.x.id, 1, best.cc, "crate", best.bname)
+      local n = best.bq - best.fromOwn
+      if n > 0 then add(best.bid, n, best.blast, "fill") end
+      if best.fromOwn > 0 then ownUsed[best.bid] = (ownUsed[best.bid] or 0) + best.fromOwn end
+      favor, net, up, last = favor + best.x.def.favor, net + best.cost, up + best.cc + best.bc, best.per
+      end
+    end
+    if favor == 0 then return nil, "Nothing to buy: " .. tostring(why) end
+    local list = {}
+    local later = 0
+    for _, p in pairs(plan) do
+      list[#list + 1] = p
+      p.ceil = math.floor((ceilP[p.id] or p.max) + 0.5)
+      p.now = math.min(p.qty, depth[p.id] or 0)
+      p.later = p.qty - p.now
+      if p.later > 0 then later = later + 1 end
+    end
+    table.sort(list, function(a, b) if a.kind ~= b.kind then return a.kind == "crate" end return a.cost > b.cost end)
+    return { list = list, laterLines = later, move = move, need = need, favor = favor, net = net, up = up, per = net / favor, last = last, have = have, pend = pend, target = target, why = why }
+  end
+
+  function ns.FavorPlanText(pl)
+    local parts = {}
+    for _, p in ipairs(pl.list) do
+      parts[#parts + 1] = ("%d %s <= %s%s"):format(p.qty, (ItemName(p.id):gsub("^Waylaid Crate: ", "")), money(p.ceil),
+        p.later > 0 and (" (%d now, %d later)"):format(p.now, p.later) or "")
+    end
+    return ("Max %d%% over each cheapest listing. Need %d (have %d, %d coming). Plan: +%d Favor for ~%s up front, ~%s net after the silver back = %s per Favor (last crate %s).\nBuy: %s.%s"):format(
+      math.floor(pl.move * 100 + 0.5), pl.need, pl.have, pl.pend, pl.favor, money(pl.up), money(pl.net), money(math.floor(pl.per)), money(math.floor(pl.last)),
+      table.concat(parts, ", ") .. (pl.laterLines > 0 and "\n|cffffaa00Not all listed under the ceiling now: the buy steps take what is there, then HOLD. Re-search on a later visit to buy the rest.|r" or ""), pl.favor < pl.need and ("\n|cffffaa00Short by %d: %s.|r"):format(pl.need - pl.favor, tostring(pl.why)) or "")
+  end
+
+  local function Running()
+    local g = DB.genPlan
+    if not (g and g.active) then return false end
+    local pr = CharDB().progress
+    return not (pr and pr.planId == g.id and pr.step > #g.steps)
+  end
+
+  local function Build(target, move)
+    local pl, why = ns.FavorPlan(target, move)
+    if not pl then P("favor project: " .. tostring(why)); return end
+    local steps = {}
+    local function S(t) steps[#steps + 1] = t end
+    S({ type = "note", text = ("Favor project: %d Favor target.\n%s\nAt an Alliance AH, press."):format(target, ns.FavorPlanText(pl)) })
+    local crates = {}
+    for _, p in ipairs(pl.list) do
+      -- no fast path: a search shows the book and only what is listed at or under the ceiling is quoted
+      S({ type = "buy", itemID = p.id, qty = p.qty, maxUnit = p.ceil })
+      if p.kind == "crate" then crates[#crates + 1] = p end
+    end
+    S({ type = "note", text = "Mailbox: collect everything. Press." })
+    local nCr = 0
+    for _, p in ipairs(crates) do
+      local kinds = {}
+      for b, n in pairs(p.fills or {}) do kinds[#kinds + 1] = { b = b, n = n } end
+      table.sort(kinds, function(x, y) return x.n > y.n end)
+      for _, k in ipairs(kinds) do S({ type = "fill", crate = p.id, bundle = k.b, qty = k.n }) end
+      nCr = nCr + p.qty
+    end
+    S({ type = "note", text = "Go to the Three Corners camp, Redridge (10.5, 72.7). Press." })
+    S({ type = "turnin", qty = nCr, accept = true, match = "crate", where = ("Marcy Baker (9.6, 70.9): hand in the %d filled crates. Talk to her, then press once per dialog step."):format(nCr) })
+    S({ type = "note", text = ("Done: about +%d Favor (target %d). Check the Favor count, then buy the recipes from Nina Surefire (10.8, 72.4)."):format(pl.favor, target) })
+    local id = "fav-" .. date("%m%d-%H%M%S")
+    DB.genPlan = { id = id, title = ("Favor %d"):format(target), steps = steps, active = true, made = time() }
+    DB.favorTarget = target
+    Log(("favor project %s: target %d, need %d, plan +%d, net %d, up %d"):format(id, target, pl.need, pl.favor, pl.net, pl.up))
+    P(("favor project made: +%d Favor, %s net, %d steps. It's the Work plan now: press the Plan key."):format(pl.favor, money(pl.net), #steps))
+    if ns.ShowWin then ns.ShowWin("plan", true) end
+    ns.Refresh()
+  end
+
+  -- /fp favor <N>: live prices first when the AH is open (about 20 searches), then the project
+  function ns.MakeFavorProject(target, move)
+    target, move = tonumber(target), tonumber(move)
+    if move then DB.favorMove = move end
+    if not target or target <= 0 then P("/fp favor <total Favor you need> [max % over cheapest, default 5], e.g. /fp favor 240"); return end
+    if Running() then P("favor project: a project is still running in the Work tab; finish it (or /fp reset) first"); return end
+    if ns.ahOpen and ns.RepCheckPrices then
+      P(("favor project: checking live prices for %d Favor..."):format(target))
+      ns.RepCheckPrices(function() Build(target, move) end)
+    else
+      P("favor project: AH closed, planning from the last scan; the buy steps re-check prices at the AH")
+      Build(target, move)
+    end
+  end
 end
 
 -- the suggestion is cached for a few seconds (the window refreshes on every event)
@@ -8887,6 +9055,35 @@ do
   end)
   local clr = CreateFrame("Button", nil, f, "UIPanelButtonTemplate"); clr:SetSize(60, 22); clr:SetPoint("LEFT", deals, "RIGHT", 4, 0); clr:SetText("Clear")
   clr:SetScript("OnClick", function() w.st.queue, w.st.i, w.st.sub = nil, 1, {}; ns.Refresh() end)
+  -- 0.43.3: "Need [240] Favor, max [5]% over cheapest -> Make project"
+  local function Box(w0, txt, letters)
+    local e = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
+    e:SetSize(w0, 18); e:SetAutoFocus(false)
+    if e.SetNumeric then e:SetNumeric(true) end
+    if e.SetMaxLetters then e:SetMaxLetters(letters) end
+    e:SetText(txt)
+    e:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    e:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    return e
+  end
+  -- top bar, right of the title (the bottom row is full)
+  local mk = CreateFrame("Button", nil, f, "UIPanelButtonTemplate"); mk:SetSize(100, 18); mk:SetPoint("TOPRIGHT", -30, -3); mk:SetText("Make project")
+  local l3 = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); l3:SetPoint("RIGHT", mk, "LEFT", -8, 0); l3:SetText("%")
+  local moveBox = Box(24, tostring(DB.favorMove or 5), 2); moveBox:SetPoint("RIGHT", l3, "LEFT", -2, 0)
+  local l2 = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); l2:SetPoint("RIGHT", moveBox, "LEFT", -6, 0); l2:SetText("Favor, max +")
+  local needBox = Box(40, tostring(DB.favorTarget or 240), 4); needBox:SetPoint("RIGHT", l2, "LEFT", -4, 0)
+  local l1 = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); l1:SetPoint("RIGHT", needBox, "LEFT", -6, 0); l1:SetText("Need")
+  mk:SetScript("OnClick", function()
+    needBox:ClearFocus(); moveBox:ClearFocus()
+    ns.MakeFavorProject(tonumber(needBox:GetText()), tonumber(moveBox:GetText()))
+  end)
+  mk:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine("Favor project")
+    GameTooltip:AddLine("Total Favor you need (what you have and crates in bags count). Picks the cheapest crates and fills by walking each order book, never above the cheapest listing + max %; the rest is bought on later visits.", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  mk:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
   local function Row(i)
     local r = w.rows[i]
@@ -9500,6 +9697,9 @@ SlashCmdList.FOREVERPLAN = function(msg)
   if msg == "scan" then ns.StartScan()
   elseif msg == "sweep" then ns.Press("sweep")
   elseif msg == "rep" or msg == "favor" or msg == "favour" then ns.Press("rep")
+  elseif (verb == "favor" or verb == "favour") and tonumber((arg or ""):match("^(%S+)")) then
+    local a1, a2 = arg:match("^(%S+)%s*(%S*)")
+    ns.MakeFavorProject(tonumber(a1), tonumber(a2))
   elseif msg == "next" or msg == "do" then ForeverPlan_Next()
   elseif msg == "skip" then ns.Advance("skipped step")
   elseif msg == "reset" then CharDB().progress = nil; ns.Refresh(); P("plan progress reset")

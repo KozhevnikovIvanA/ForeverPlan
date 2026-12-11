@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.43.9"
+local VERSION = "0.44.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -7114,7 +7114,7 @@ do
   ns.BB = BB
   local CUT = 0.95
   local LIVE_AGE = 900   -- live prices younger than 15 minutes count as "now"
-  BB.ITEMS = { "Runecloth Bag", "Felcloth Boots", "Runecloth Shoulders", "Mooncloth Bag", "Gilded Gloves", "Flask of Distilled Wisdom", "Flask of Supreme Power", "Flask of the Titans", "Belt of the Archmage", "Truefaith Vestments" }   -- the picker; any recipe you know can be added here
+  BB.ITEMS = { "Runecloth Bag", "Felcloth Boots", "Runecloth Shoulders", "Mooncloth Bag", "Gilded Gloves", "Flask of Distilled Wisdom", "Flask of Supreme Power", "Flask of the Titans", "Belt of the Archmage", "Truefaith Vestments", "Greater Mageblood Elixir", "Greater Cleric's Elixir" }   -- default picker list; the picker adds any recipe you know (0.44.0)
 
   local function Typ(id) return ns.PT and ns.PT.Typical(id) end
   local function Vend(id) return ns.PT and ns.PT.VendorBuy(id) end
@@ -7296,7 +7296,35 @@ do
 
   ---------------------------------------------------------------- state: DB.bb = { phase, name, n, steps, i, st }
   local function S() DB.bb = DB.bb or { phase = "price" }; return DB.bb end
-  function BB.Name() local s = DB and DB.bb; local n = s and s.name; if n then for _, x in ipairs(BB.ITEMS) do if x == n then return n end end end; return BB.ITEMS[1] end
+  -- the picker's ticked list (0.44.0): BB.ITEMS minus what you unticked, plus what you ticked or built
+  function BB.Favs()
+    local off, add = (DB and DB.bbOff) or {}, (DB and DB.bbAdd) or {}
+    local t, seen = {}, {}
+    for _, n in ipairs(BB.ITEMS) do if not off[n] and not seen[n] then seen[n] = true; t[#t + 1] = n end end
+    for _, n in ipairs(add) do if not off[n] and not seen[n] then seen[n] = true; t[#t + 1] = n end end
+    return t
+  end
+  function BB.SetFav(n, on)
+    DB.bbOff = DB.bbOff or {}; DB.bbAdd = DB.bbAdd or {}
+    local base = false
+    for _, x in ipairs(BB.ITEMS) do if x == n then base = true end end
+    if on then
+      DB.bbOff[n] = nil
+      if not base then
+        local have = false
+        for _, x in ipairs(DB.bbAdd) do if x == n then have = true end end
+        if not have then DB.bbAdd[#DB.bbAdd + 1] = n end
+      end
+    else
+      if base then DB.bbOff[n] = true end
+      for i = #DB.bbAdd, 1, -1 do if DB.bbAdd[i] == n then table.remove(DB.bbAdd, i) end end
+    end
+  end
+  function BB.Name()
+    local s = DB and DB.bb; local n = s and s.name
+    if n and BB.Find(n) then return n end
+    return BB.Favs()[1] or BB.ITEMS[1]
+  end
   function BB.Qty() local s = DB and DB.bb; return math.max(1, math.floor(tonumber(s and s.n) or 5)) end
   function BB.Current()
     local key = BB.Name() .. ":" .. BB.Qty()
@@ -7577,12 +7605,13 @@ do
     local l = f:CreateFontString(nil, "OVERLAY", font or "GameFontNormalSmall"); l:SetPoint("TOPLEFT", x, y); l:SetText(t); return l
   end
   Txt("Make", 10, -27)
-  -- picker: one button showing the current item; click opens a list of BB.ITEMS (0.41.5, was one button per item)
+  -- picker (0.44.0): one button showing the current item; click opens a list with a filter box. Ticked items (your
+  -- list) come first, then every recipe you know. Click a name to build it; the tick keeps it on your list.
   local pick = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
   pick:SetSize(200, 20); pick:SetPoint("TOPLEFT", 44, -22)
   local list = CreateFrame("Frame", nil, f, BackdropTemplateMixin and "BackdropTemplate" or nil)
   list:SetPoint("TOPLEFT", pick, "BOTTOMLEFT", 0, -2)
-  list:SetSize(200, #BB.ITEMS * 20 + 8)
+  list:SetSize(300, 360)
   list:SetFrameStrata("DIALOG")
   if list.SetBackdrop then
     list:SetBackdrop({ bgFile = "Interface/Tooltips/UI-Tooltip-Background", edgeFile = "Interface/Tooltips/UI-Tooltip-Border", edgeSize = 12,
@@ -7590,18 +7619,61 @@ do
     list:SetBackdropColor(0.05, 0.05, 0.1, 0.97)
   end
   list:Hide()
-  for k, name in ipairs(BB.ITEMS) do
-    local b = CreateFrame("Button", nil, list)
-    b:SetSize(192, 20); b:SetPoint("TOPLEFT", 4, -4 - (k - 1) * 20)
-    b:SetHighlightTexture("Interface/QuestFrame/UI-QuestTitleHighlight", "ADD")
-    local t = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"); t:SetPoint("LEFT", 6, 0); t:SetText(name)
-    b:SetScript("OnClick", function()
-      list:Hide()
-      local st = S()
-      if st.phase ~= "price" then P("builder: finish or reset the current batch first") return end
-      st.name = name; BB.cur = nil; ns.Refresh()
-    end)
+  local filt = CreateFrame("EditBox", nil, list, "InputBoxTemplate"); filt:SetSize(180, 18); filt:SetPoint("TOPLEFT", 12, -8); filt:SetAutoFocus(false)
+  local fl = list:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"); fl:SetPoint("LEFT", filt, "RIGHT", 6, 0); fl:SetText("filter")
+  local lsf = CreateFrame("ScrollFrame", "ForeverPlanBuildPickScroll", list, "UIPanelScrollFrameTemplate")
+  lsf:SetPoint("TOPLEFT", 6, -30); lsf:SetPoint("BOTTOMRIGHT", -28, 6)
+  local lc = CreateFrame("Frame", nil, lsf); lc:SetSize(262, 10); lsf:SetScrollChild(lc)
+  local lrows = {}
+  local function Cands()
+    local favs, on, seen, out = BB.Favs(), {}, {}, {}
+    for _, n in ipairs(favs) do on[n] = true end
+    local q = (filt:GetText() or ""):lower()
+    local function add(n, prof) if n and not seen[n] and (q == "" or n:lower():find(q, 1, true)) then seen[n] = true; out[#out + 1] = { n = n, on = on[n], prof = prof } end end
+    for _, n in ipairs(favs) do add(n, "list") end
+    local rest = {}
+    for prof, pr in pairs(CharDB().recipes or {}) do
+      for _, r in pairs(pr.list or {}) do if r.learned and r.name and r.out then rest[#rest + 1] = { n = r.name, prof = prof } end end
+    end
+    table.sort(rest, function(a, b) return a.n < b.n end)
+    for _, x in ipairs(rest) do add(x.n, x.prof) end
+    return out
   end
+  local function FillList()
+    if not list:IsShown() then return end
+    local c = Cands()
+    for i, x in ipairs(c) do
+      local r = lrows[i]
+      if not r then
+        r = CreateFrame("Frame", nil, lc); r:SetSize(262, 20); r:SetPoint("TOPLEFT", 0, -(i - 1) * 20)
+        r.cb = CreateFrame("CheckButton", nil, r, "UICheckButtonTemplate"); r.cb:SetSize(20, 20); r.cb:SetPoint("LEFT", 0, 0)
+        r.b = CreateFrame("Button", nil, r); r.b:SetPoint("LEFT", 22, 0); r.b:SetSize(238, 20)
+        r.b:SetHighlightTexture("Interface/QuestFrame/UI-QuestTitleHighlight", "ADD")
+        r.t = r.b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"); r.t:SetPoint("LEFT", 4, 0); r.t:SetWidth(170); r.t:SetJustifyH("LEFT"); NoWrap(r.t)
+        r.p = r.b:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"); r.p:SetPoint("RIGHT", -4, 0); r.p:SetWidth(62); r.p:SetJustifyH("RIGHT"); NoWrap(r.p)
+        r.cb:SetScript("OnClick", function(self) if r.n then BB.SetFav(r.n, self:GetChecked() and true or false); FillList() end end)
+        r.b:SetScript("OnClick", function()
+          if not r.n then return end
+          local st = S()
+          if st.phase ~= "price" then P("builder: finish or reset the current batch first") return end
+          BB.SetFav(r.n, true)
+          list:Hide()
+          st.name = r.n; BB.cur = nil; ns.Refresh()
+        end)
+        lrows[i] = r
+      end
+      r.n = x.n
+      r.cb:SetChecked(x.on and true or false)
+      r.t:SetText(x.n)
+      r.p:SetText(x.prof)
+      r:Show()
+    end
+    for i = #c + 1, #lrows do lrows[i]:Hide() end
+    lc:SetHeight(math.max(10, #c * 20))
+  end
+  filt:SetScript("OnTextChanged", function() FillList() end)
+  filt:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  list:SetScript("OnShow", FillList)
   pick:SetScript("OnClick", function() if list:IsShown() then list:Hide() else list:Show() end end)
   w.pick = pick
   local qx = 44 + 200 + 10

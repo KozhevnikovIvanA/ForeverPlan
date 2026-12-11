@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.42.4"
+local VERSION = "0.42.5"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6796,7 +6796,9 @@ do
     local s = ns.searchCache and ns.searchCache[id]
     if s and s.rows and not s.pending then return GetTime() - (s.time or 0) end
   end
-  -- AH price for one unit: live (cheapest listing by others, searched in the last 15 min), else the 3-day typical
+  -- AH price for one unit (0.42.5): live (cheapest listing by others, searched in the last 15 min), else the last
+  -- price you saw (this session's search, else the last search saved in DB.samples), else the old market file.
+  -- Returns price, source ("live" | "seen" | "old" | "none listed"), age in seconds for "seen".
   function BB.AH(id)
     local age = LiveAge(id)
     if age and age < LIVE_AGE then
@@ -6804,8 +6806,28 @@ do
       if L and L[1] then return L[1][1], "live" end
       return nil, "none listed"
     end
+    local s = ns.searchCache and ns.searchCache[id]
+    if s and s.rows and not s.pending and #s.rows > 0 then
+      for _, x in ipairs(s.rows) do if (x.qty or 0) > (x.own or 0) then return x.unit, "seen", GetTime() - (s.time or 0) end end
+    end
+    local sm = DB and DB.samples and DB.samples[id]
+    if sm and sm.r and #sm.r >= 4 then
+      local tAge = time() - (sm.t or 0)
+      for i = 1, #sm.r, 4 do if (sm.r[i + 3] or 0) == 0 and (sm.r[i + 1] or 0) > 0 then return sm.r[i + 1], "seen", tAge end end
+      if (sm.r[2] or 0) > 0 then return sm.r[2], "seen", tAge end
+    end
     local t = Typ(id)
-    if t then return t, "3d" end
+    if t then return t, "old" end
+  end
+  function BB.SrcText(src, age)
+    if src == "live" then return "now" end
+    if src == "seen" then
+      age = math.max(0, math.floor(age or 0))
+      local a = age < 3600 and (math.floor(age / 60) .. "m") or (age < 86400 and (("%dh %02dm"):format(math.floor(age / 3600), math.floor(age % 3600 / 60))) or (math.floor(age / 86400) .. "d"))
+      return "last seen " .. a .. " ago"
+    end
+    if src == "old" then return "old market file" end
+    return src or "no price"
   end
   -- learned recipes by output item
   -- cooldown crafts (Mooncloth needs a moonwell, Arcanite a 2-day cooldown): never planned as a craft step;
@@ -6855,7 +6877,7 @@ do
   function BB.Cost(id, makers, depth, memo)
     if memo[id] then return memo[id] end
     local e = {}
-    e.ah, e.ahSrc = BB.AH(id)
+    e.ah, e.ahSrc, e.ahAge = BB.AH(id)
     e.vend = Vend(id)
     if e.ah then e.c, e.how = e.ah, "ah" end
     if e.vend and (not e.c or e.vend < e.c) then e.c, e.how = e.vend, "vendor" end
@@ -7030,7 +7052,7 @@ do
     local out = inBatch and s.out or (p and p.r.out)
     if not (unit and out) then return cur.err or "" end
     local n = BB.Qty()
-    local sell, src = BB.AH(out)
+    local sell, src, sage = BB.AH(out)
     local total = unit * n
     local G = function(c) return money(math.floor(c)) end
     local depthNote = ""
@@ -7038,7 +7060,7 @@ do
       depthNote = (" |cff888888(cheapest listings would be %s each)|r"):format(G(p.unit1))
     end
     local line1 = ("|cffffd100Cost|r |cffffffff%s|r for %d (%s each%s)      |cffffd100Sells|r %s each%s -> |cffffffff%s|r for %d after the 5%% cut"):format(
-      G(total), n, G(unit), depthNote, sell and G(sell) or "?", src == "3d" and " (3-day)" or (src == "live" and " (now)" or ""),
+      G(total), n, G(unit), depthNote, sell and G(sell) or "?", src and (" (" .. BB.SrcText(src, sage) .. ")") or "",
       sell and G(sell * n * CUT) or "?", n)
     local line2 = ""
     if sell then
@@ -7100,14 +7122,14 @@ do
     local ids = BB.ChainIds(p.r, p.makers)
     local stale = {}
     for _, id in ipairs(ids) do local a = LiveAge(id); if not a or a >= LIVE_AGE then stale[#stale + 1] = id end end
-    local typ = Typ(p.r.out)
-    local now, nsrc = BB.AH(p.r.out)
+    local now, nsrc, nage = BB.AH(p.r.out)
+    local typ = now
     local function pr(sell, k) if not sell then return "?" end local d = (sell * CUT - p.unit) * (k or 1)
       return (d >= 0 and "|cff33ff33+" or "|cffff5555-") .. money(math.floor(math.abs(d))) .. "|r" end
     local m = Mkt(p.r.out) or {}
-    local text = ("Cash for the buys: %s (what's in your bags is used first). 3-day typical %s -> %s each. ~%d sold/day (%d certain).%s"):format(
-      money(math.floor(p.cash)), typ and money(typ) or "?", pr(typ), math.floor(m.v or 0), math.floor(m.vl or 0),
-      nsrc == "live" and "" or "\nPrices marked * are 3-day typicals: check live prices at the AH first.") .. warnLine
+    local text = ("Cash for the buys: %s (what's in your bags is used first). Sells %s (%s) -> %s each.%s"):format(
+      money(math.floor(p.cash)), typ and money(typ) or "?", BB.SrcText(nsrc, nage), pr(typ),
+      nsrc == "live" and "" or "\nPrices marked ~ are the last price you saw (age in the tooltip), * are from the old market file: press Refresh at the AH.") .. warnLine
     if next(p.missing) then text = text .. "\n|cffff5555Some items have no price: get them yourself or search again.|r" end
     if #stale > 0 then
       if not ns.ahOpen then return { label = ("(open the AH: %d prices to check)"):format(#stale), text = text } end
@@ -7167,7 +7189,7 @@ do
       local x = self.x; if not x then return end
       GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetItemByID(x.id)
       local e = x.e or {}
-      GameTooltip:AddLine(("AH %s (%s), vendor %s, craft %s per unit."):format(e.ah and money(math.floor(e.ah)) or "-", e.ahSrc or "no price",
+      GameTooltip:AddLine(("AH %s (%s), vendor %s, craft %s per unit."):format(e.ah and money(math.floor(e.ah)) or "-", BB.SrcText(e.ahSrc, e.ahAge),
         e.vend and money(e.vend) or "-", e.make and money(math.floor(e.make)) or "-"), 1, 0.82, 0, true)
       if x.avg and x.get > 0 then
         GameTooltip:AddLine(("Buying %d: average %s each (cheapest %s)."):format(x.get, money(math.floor(x.avg)), e.ah and money(math.floor(e.ah)) or "-"), 1, 1, 1, true)
@@ -7196,7 +7218,7 @@ do
       local e = x.e or {}
       -- for what you buy: the average price you'll pay for the whole quantity (tooltip has the cheapest listing)
       local shown = (x.avg and x.get > 0) and x.avg or e.ah
-      local ah = shown and (Mark(shown, x.how == "ah") .. (e.ahSrc == "3d" and "|cff888888*|r" or "") .. (x.short and "|cffff5555!|r" or "")) or "-"
+      local ah = shown and (Mark(shown, x.how == "ah") .. (e.ahSrc == "seen" and "|cffaaaaaa~|r" or (e.ahSrc == "old" and "|cffff8800*|r" or "")) .. (x.short and "|cffff5555!|r" or "")) or "-"
       r.ah:SetText(ah)
       r.vend:SetText(Mark(e.vend, x.how == "vendor"))
       r.make:SetText(Mark(e.make, x.how == "make"))

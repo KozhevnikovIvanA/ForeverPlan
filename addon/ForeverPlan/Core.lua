@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.42.3"
+local VERSION = "0.42.4"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -799,10 +799,95 @@ local function SaveHistory(id, rows)
   while #h > 0 and now - (tonumber(h[1]:match("^(%d+)")) or now) > 3 * 86400 do table.remove(h, 1) end
 end
 
+---------------------------------------------------------------- Tape (0.42.4): every change in a watched item's price ladder, at refresh speed
+-- Each search result for a taped item (default: Flask of Distilled Wisdom) is compared with the previous one and
+-- only the price levels that changed are written. DB.tape[id] = list of lines:
+--   "t|K|p:q:own:n:who;..."  keyframe = the whole ladder (first result, or after a gap of more than 20 s)
+--   "t|D|p:dq:down:n:who;..." changes since the last result (dq/down = change in total/your quantity at that price)
+-- t = epoch seconds to 0.1 s, p = unit price in copper, n = number of sellers on the level, who = seller if only one.
+-- Levels above the deepest price both results reached are ignored, so a partly loaded ladder isn't read as sales.
+do
+local tapeLast, tapeLastT = {}, {}
+local gtBase, epBase
+local function PreciseNow()
+  if not gtBase then gtBase, epBase = GetTime(), time() end
+  return epBase + (GetTime() - gtBase)
+end
+function ns.TapeIds() DB.tapeIds = DB.tapeIds or { [13511] = true }; return DB.tapeIds end
+ns.TapeRecord = function(id, rows)
+  if not DB or ns.ahNeutral or not ns.TapeIds()[id] or #rows == 0 then return end
+  DB.tape = DB.tape or {}
+  local list = DB.tape[id]; if not list then list = {}; DB.tape[id] = list end
+  local now = PreciseNow()
+  local cur, curMax = {}, 0
+  for _, x in ipairs(rows) do
+    local p = math.floor(x.unit or 0)
+    local c = cur[p] or { q = 0, own = 0, n = 0, who = "" }
+    c.q = c.q + (x.qty or 0); c.own = c.own + (x.own or 0); c.n = c.n + (x.nOwn or 0)
+    c.who = (type(x.owners) == "table" and #x.owners == 1 and (x.nOwn or 1) == 1) and tostring(x.owners[1]):gsub("[|;:]", "") or ""
+    cur[p] = c
+    if p > curMax then curMax = p end
+  end
+  local prev, parts, kind = tapeLast[id], {}, "D"
+  if not prev or now - (tapeLastT[id] or 0) > 20 then
+    kind = "K"
+    local ps = {}
+    for p in pairs(cur) do ps[#ps + 1] = p end
+    table.sort(ps)
+    for _, p in ipairs(ps) do local c = cur[p]; parts[#parts + 1] = ("%d:%d:%d:%d:%s"):format(p, c.q, c.own, c.n, c.who) end
+  else
+    local prevMax = 0
+    for p in pairs(prev) do if p > prevMax then prevMax = p end end
+    local lim = math.min(prevMax, curMax)
+    local seen, ps = {}, {}
+    for p in pairs(cur) do if p <= lim then seen[p] = true; ps[#ps + 1] = p end end
+    for p in pairs(prev) do if p <= lim and not seen[p] then ps[#ps + 1] = p end end
+    table.sort(ps)
+    for _, p in ipairs(ps) do
+      local a, b = prev[p], cur[p]
+      local dq = (b and b.q or 0) - (a and a.q or 0)
+      local down = (b and b.own or 0) - (a and a.own or 0)
+      if dq ~= 0 or down ~= 0 or (a and b and a.who ~= b.who) then
+        parts[#parts + 1] = ("%d:%d:%d:%d:%s"):format(p, dq, down, b and b.n or 0, b and b.who or "")
+      end
+    end
+  end
+  tapeLast[id], tapeLastT[id] = cur, now
+  if #parts == 0 then return end
+  list[#list + 1] = ("%.1f|%s|%s"):format(now, kind, table.concat(parts, ";"))
+  -- keep 7 days and at most 60,000 lines per item (trimmed in one pass when over)
+  local first = tonumber(list[1]:match("^([%d%.]+)")) or now
+  if #list > 62000 or first < now - 7 * 86400 then
+    local keep, cut = {}, now - 7 * 86400
+    for i = math.max(1, #list - 59999), #list do
+      local t = tonumber(list[i]:match("^([%d%.]+)")) or now
+      if t >= cut then keep[#keep + 1] = list[i] end
+    end
+    DB.tape[id] = keep
+  end
+end
+function ns.TapeCommand(arg)
+  local ids = ns.TapeIds()
+  local verb, rest = (arg or ""):match("^(%S*)%s*(.*)$")
+  local n = tonumber(rest)
+  if verb == "add" and n then ids[n] = true; P("tape: recording " .. ItemName(n))
+  elseif (verb == "del" or verb == "remove") and n then ids[n] = nil; P("tape: stopped " .. ItemName(n))
+  elseif verb == "clear" then DB.tape = {}; tapeLast = {}; P("tape: cleared")
+  end
+  for id in pairs(ids) do
+    local l = DB.tape and DB.tape[id] or {}
+    P(("tape: %s - %d lines%s"):format(ItemName(id), #l, #l > 0 and (", last " .. date("%H:%M:%S", math.floor(tonumber(l[#l]:match("^([%d%.]+)")) or 0))) or ""))
+  end
+  P("tape: /fp tape add <itemID> | del <itemID> | clear")
+end
+end
+
 local function SaveSample(id, kind, rows)
   if ns.ahNeutral then return end   -- neutral AH prices never go into the faction history
   pcall(NoteSellers, id, rows)
   pcall(SaveHistory, id, rows)
+  local okT, errT = pcall(ns.TapeRecord, id, rows)
+  if not okT then Log("tape: " .. tostring(errT)) end
   local r = {}
   for i = 1, math.min(#rows, 15) do
     local x = rows[i]
@@ -9031,6 +9116,7 @@ SlashCmdList.FOREVERPLAN = function(msg)
   elseif verb == "repost" then ns.RP.Command(arg)
   elseif verb == "vuhdo" or verb == "vd" then ns.VD.Command(arg)
   elseif verb == "clog" or verb == "combatlog" then ns.CL.Command(arg)
+  elseif verb == "tape" then ns.TapeCommand(arg)
   elseif verb == "watch" then ns.WT.Command(arg)
   elseif verb == "fish" then ns.FI.Command(arg)
   elseif msg == "replog" then ns.RepLogPrint()

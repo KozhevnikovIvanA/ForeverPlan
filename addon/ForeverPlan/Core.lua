@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.43.8"
+local VERSION = "0.43.9"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -3921,6 +3921,14 @@ local function PLRules()
   for k, v in pairs(PL_DEFAULT) do r[k] = v end
   local pol = (ForeverPlan_Policy and ForeverPlan_Policy.planner) or {}
   for k, v in pairs(pol) do r[k] = v end
+  -- 0.43.9: the product list = Plan.lua's work list minus what you switched off, plus what you added
+  -- (Products window -> "Choose products"). Everything that uses the work list follows the choice.
+  if DB and r.work then
+    local off, t, seen = DB.prodOff or {}, {}, {}
+    for _, id in ipairs(r.work) do if not off[id] and not seen[id] then seen[id] = true; t[#t + 1] = id end end
+    for _, id in ipairs(DB.prodAddList or {}) do if not off[id] and not seen[id] then seen[id] = true; t[#t + 1] = id end end
+    r.baseWork, r.work = r.work, t
+  end
   return r
 end
 ns.PLRules = PLRules
@@ -5557,6 +5565,93 @@ do
   bp:SetScript("OnClick", function() ns.BuildManualPlan() end)
   local fs = CreateFrame("Button", nil, f, "UIPanelButtonTemplate"); fs:SetSize(110, 22); fs:SetPoint("LEFT", bp, "RIGHT", 4, 0); fs:SetText("Use suggested")
   fs:SetScript("OnClick", function() for _, pid in ipairs(PLRules().work or {}) do ns.Sel().make[pid] = ns.SuggestMake(pid) end; ns.Refresh() end)
+
+  -- 0.43.9: "Choose products": a drop-down checklist of your products (Plan.lua list, ones you added, and every item
+  -- your learned recipes make), with a filter box. Ticked = shown, priced and planned.
+  local function IsOn(id)
+    for _, x in ipairs(PLRules().work or {}) do if x == id then return true end end
+    return false
+  end
+  local function SetOn(id, on)
+    DB.prodOff = DB.prodOff or {}; DB.prodAddList = DB.prodAddList or {}
+    local base = false
+    for _, x in ipairs(PLRules().baseWork or {}) do if x == id then base = true end end
+    if on then
+      DB.prodOff[id] = nil
+      if not base then
+        local have = false
+        for _, x in ipairs(DB.prodAddList) do if x == id then have = true end end
+        if not have then DB.prodAddList[#DB.prodAddList + 1] = id end
+      end
+    else
+      if base then DB.prodOff[id] = true end
+      for i = #DB.prodAddList, 1, -1 do if DB.prodAddList[i] == id then table.remove(DB.prodAddList, i) end end
+    end
+    Log(("products: %s %s"):format(on and "+" or "-", ItemName(id)))
+    ns.Refresh()
+  end
+  local function Candidates(filter)
+    local R = PLRules()
+    local seen, list = {}, {}
+    local function add(id, src) if id and not seen[id] then seen[id] = true; list[#list + 1] = { id = id, src = src, on = IsOn(id), n = ItemName(id) } end end
+    for _, id in ipairs(R.baseWork or {}) do add(id, "plan") end
+    for _, id in ipairs(DB.prodAddList or {}) do add(id, "added") end
+    for prof, pr in pairs(CharDB().recipes or {}) do
+      for _, r in pairs(pr.list or {}) do if r.out and r.learned then add(r.out, prof) end end
+    end
+    local out = {}
+    filter = (filter or ""):lower()
+    for _, x in ipairs(list) do if filter == "" or tostring(x.n):lower():find(filter, 1, true) then out[#out + 1] = x end end
+    table.sort(out, function(a, b) if a.on ~= b.on then return a.on end return tostring(a.n) < tostring(b.n) end)
+    return out
+  end
+  local pick = CreateFrame("Frame", "ForeverPlanProdPicker", f, BackdropTemplateMixin and "BackdropTemplate" or nil)
+  pick:SetSize(320, 380); pick:SetFrameStrata("DIALOG"); pick:Hide()
+  if pick.SetBackdrop then
+    pick:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+                       edgeSize = 12, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+    pick:SetBackdropColor(0.02, 0.02, 0.06, 0.97)
+  end
+  local pt = pick:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); pt:SetPoint("TOPLEFT", 10, -8); pt:SetText("Products to analyse (ticked)")
+  local px = CreateFrame("Button", nil, pick, "UIPanelCloseButton"); px:SetSize(20, 20); px:SetPoint("TOPRIGHT", 0, 0); px:SetScript("OnClick", function() pick:Hide() end)
+  local filt = CreateFrame("EditBox", nil, pick, "InputBoxTemplate"); filt:SetSize(200, 18); filt:SetPoint("TOPLEFT", 14, -24); filt:SetAutoFocus(false)
+  local fl = pick:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"); fl:SetPoint("LEFT", filt, "RIGHT", 6, 0); fl:SetText("filter")
+  local psf = CreateFrame("ScrollFrame", "ForeverPlanProdPickScroll", pick, "UIPanelScrollFrameTemplate")
+  psf:SetPoint("TOPLEFT", 8, -48); psf:SetPoint("BOTTOMRIGHT", -28, 8)
+  local pc = CreateFrame("Frame", nil, psf); pc:SetSize(280, 10); psf:SetScrollChild(pc)
+  local prow = {}
+  local function FillPick()
+    if not pick:IsShown() then return end
+    local list = Candidates(filt:GetText())
+    for i, x in ipairs(list) do
+      local r = prow[i]
+      if not r then
+        r = CreateFrame("Frame", nil, pc); r:SetSize(280, 20); r:SetPoint("TOPLEFT", 0, -(i - 1) * 20)
+        r.cb = CreateFrame("CheckButton", nil, r, "UICheckButtonTemplate"); r.cb:SetSize(20, 20); r.cb:SetPoint("LEFT", 0, 0)
+        r.icon = r:CreateTexture(nil, "ARTWORK"); r.icon:SetSize(16, 16); r.icon:SetPoint("LEFT", 22, 0)
+        r.name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"); r.name:SetPoint("LEFT", 42, 0); r.name:SetWidth(170); r.name:SetJustifyH("LEFT"); NoWrap(r.name)
+        r.src = r:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"); r.src:SetPoint("LEFT", 214, 0); r.src:SetWidth(64); r.src:SetJustifyH("RIGHT"); NoWrap(r.src)
+        r.cb:SetScript("OnClick", function(self) if r.id then SetOn(r.id, self:GetChecked() and true or false); FillPick() end end)
+        prow[i] = r
+      end
+      r.id = x.id
+      r.cb:SetChecked(x.on)
+      r.icon:SetTexture(Icon(x.id))
+      r.name:SetText(x.n)
+      r.src:SetText(x.src == "plan" and "list" or x.src)
+      r:Show()
+    end
+    for i = #list + 1, #prow do prow[i]:Hide() end
+    pc:SetHeight(math.max(10, #list * 20))
+  end
+  filt:SetScript("OnTextChanged", function() FillPick() end)
+  filt:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  pick:SetScript("OnShow", FillPick)
+  local chooser = CreateFrame("Button", nil, f, "UIPanelButtonTemplate"); chooser:SetSize(140, 18); chooser:SetPoint("TOPRIGHT", -30, -3)
+  chooser:SetText("Choose products  v")
+  chooser:SetScript("OnClick", function()
+    if pick:IsShown() then pick:Hide() else pick:ClearAllPoints(); pick:SetPoint("TOPRIGHT", chooser, "BOTTOMRIGHT", 0, -2); pick:Show() end
+  end)
 end
 
 ---------------------------------------------------------------- Writs window: Craftsman's Writs grouped by delivery zone

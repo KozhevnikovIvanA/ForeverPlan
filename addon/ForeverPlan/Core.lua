@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.42.7"
+local VERSION = "0.42.8"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -7812,6 +7812,27 @@ do
     end
     return table.concat(out, "\n")
   end
+  local function FindDeal()
+    local keep = (SN.Cfg().leave1 ~= false) and 1 or 0
+    for _, h in ipairs(SN.HERBS) do
+      local need = SN.Need(h)
+      if need > 0 then
+        local l, lim = Look(h), SN.Limit(h)
+        if l and lim and l.age <= FRESH and l.q - keep > 0 then return h, math.min(l.q - keep, need), lim end
+      end
+    end
+  end
+  local function Oldest()
+    local pick, oldest
+    for _, h in ipairs(SN.HERBS) do
+      if SN.Need(h) > 0 then
+        local l = Look(h)
+        local a = l and l.age or 1e9
+        if not oldest or a > oldest then pick, oldest = h, a end
+      end
+    end
+    return pick
+  end
   function SN.Decide()
     local c = SN.Cfg()
     local head = ("Batch %d flasks, buy at %d%% under the %d-min median.\n"):format(c.batch, math.floor(c.disc * 100 + 0.5), math.floor(c.win / 60))
@@ -7845,36 +7866,44 @@ do
       if GetTime() - (qp.t or 0) > 5 then ns.quotePending = nil else return { label = "(price check...)", text = head .. Lines() } end
     end
     if ns.pc then return { label = "(wait)", text = "Another window is checking prices.\n" .. Lines() } end
-    -- a fresh search with cheap units: buy them
-    local todo = {}
-    for _, h in ipairs(SN.HERBS) do
-      local need = SN.Need(h)
-      if need > 0 then
-        todo[#todo + 1] = h
-        local l, lim = Look(h), SN.Limit(h)
-        -- leave 1 cheap unit up (0.42.7): it keeps luring undercutters, like the Fish window's bait
-        local keep = (SN.Cfg().leave1 ~= false) and 1 or 0
-        if l and lim and l.age <= FRESH and l.q - keep > 0 then
-          local n = math.min(l.q - keep, need)
-          return { label = ("Buy %d %s"):format(n, ItemName(h.id)), text = head .. Lines(),
-                   run = function()
-                     ns.snipeSt = ns.snipeSt or {}
-                     ns.quotePending = { itemID = h.id, qty = n, maxUnit = lim, strict = true, t = GetTime(), st = ns.snipeSt }
-                     if not call(C_AuctionHouse.StartCommoditiesPurchase, h.id, n) then ns.quotePending = nil end
-                   end }
-        end
-      end
+    -- a fresh search with cheap units (leaving 1 up as bait, 0.42.7): buy them
+    local h, n, lim = FindDeal()
+    if h then
+      return { label = ("Buy %d %s"):format(n, ItemName(h.id)), text = head .. Lines(),
+               run = function()
+                 ns.snipeSt = ns.snipeSt or {}
+                 ns.quotePending = { itemID = h.id, qty = n, maxUnit = lim, strict = true, t = GetTime(), st = ns.snipeSt }
+                 if not call(C_AuctionHouse.StartCommoditiesPurchase, h.id, n) then ns.quotePending = nil end
+               end }
     end
-    if #todo == 0 then return { label = "(batch ready)", text = head .. "Everything for the batch is in hand: craft it.\n" .. Lines() } end
-    -- refresh the herb whose search is oldest
-    local pick, oldest = nil, -1
-    for _, h in ipairs(todo) do
-      local l = Look(h)
-      local a = l and l.age or 1e9
-      if a > oldest then pick, oldest = h, a end
+    local pick = Oldest()
+    if not pick then return { label = "(batch ready)", text = head .. "Everything for the batch is in hand: craft it.\n" .. Lines() } end
+    if c.auto ~= false then
+      return { label = "(watching: auto-refresh)", text = head .. Lines(), run = function() DoSearch(pick.id) end }
     end
     return { label = "Refresh " .. ItemName(pick.id), text = head .. Lines(), run = function() DoSearch(pick.id) end }
   end
+  -- auto-refresh (0.42.8): while the Snipe window is open at the AH, search one herb about every second (the one
+  -- with a deal on the button to keep it fresh, else the oldest), paused during a quote or a purchase and whenever
+  -- the AH says its message queue is busy. Buying stays two key presses: the game requires them.
+  local lastAuto, hadDeal = 0, false
+  C_Timer.NewTicker(0.25, function()
+    if not DB or not ns.ahOpen then hadDeal = false return end
+    local c = SN.Cfg()
+    local w = WIN and WIN.snipe
+    if c.auto == false or not (w and w.f and w.f:IsShown()) then return end
+    local deal = FindDeal()
+    if deal and not hadDeal and c.sound ~= false and PlaySound then pcall(PlaySound, 8959) end
+    hadDeal = deal and true or false
+    if ns.pc or ns.quote or ns.quotePending or ns.pendingBuy then return end
+    if ns.search and ns.search.pending and GetTime() - (ns.search.time or 0) < 3 then return end
+    if GetTime() - lastAuto < (c.every or 1) then return end
+    if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
+    local pick = deal or Oldest()
+    if not pick then return end
+    lastAuto = GetTime()
+    DoSearch(pick.id)
+  end)
   function SN.Command(arg)
     local c = SN.Cfg()
     local verb, rest = (arg or ""):lower():match("^(%S*)%s*(.-)%s*$")
@@ -7883,6 +7912,9 @@ do
     if verb == "batch" and n and n > 0 then c.batch = math.floor(n)
     elseif verb == "disc" and n and n >= 0 and n < 50 then c.disc = n / 100
     elseif verb == "win" and n and n >= 5 then c.win = math.floor(n * 60)
+    elseif verb == "auto" then c.auto = rest ~= "off"; P("snipe: auto-refresh " .. (c.auto and "on" or "off"))
+    elseif verb == "every" and n and n >= 0.5 then c.every = n; P(("snipe: one search every %.1f s"):format(n))
+    elseif verb == "sound" then c.sound = rest ~= "off"; P("snipe: sound on a deal " .. (c.sound and "on" or "off"))
     elseif verb == "leave1" then c.leave1 = rest ~= "off"; P("snipe: leave 1 cheap unit up " .. (c.leave1 and "on" or "off"))
     elseif verb == "cap" then
       local name, price = rest:match("^(.-)%s+(%S+)$")
@@ -7894,7 +7926,7 @@ do
       if not hit or v <= 0 then P("usage: /fp snipe cap dreamfoil 0.54g") return end
       c.caps[hit.id] = v
     else
-      P("snipe: /fp snipe | batch 25 | disc 5 (%) | win 60 (minutes) | cap dreamfoil 0.54g | leave1 on|off")
+      P("snipe: /fp snipe | batch 25 | disc 5 (%) | win 60 (minutes) | cap dreamfoil 0.54g | leave1 on|off | auto on|off | every 1 | sound on|off")
     end
     for _, h in ipairs(SN.HERBS) do
       P(("snipe: %s need %d, cap %s, limit %s"):format(ItemName(h.id), SN.Need(h), money(SN.Cap(h)), SN.Limit(h) and money(SN.Limit(h)) or "learning"))

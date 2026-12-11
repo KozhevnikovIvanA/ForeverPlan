@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.42.2"
+local VERSION = "0.42.3"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -7208,6 +7208,18 @@ do
   rb:SetSize(70, 22); rb:SetPoint("LEFT", w.skipBtn, "RIGHT", 4, 0); rb:SetText("Reset")
   rb:SetScript("OnClick", function() Log("builder: reset"); BB.Reset() end)
   w.resetBtn = rb
+  -- Refresh (0.42.3): re-search every item in the chain now, even prices still inside the 15-minute window
+  local fb = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+  fb:SetSize(70, 22); fb:SetPoint("LEFT", rb, "RIGHT", 4, 0); fb:SetText("Refresh")
+  fb:SetScript("OnClick", function()
+    if S().phase ~= "price" then P("builder: Refresh is for the pricing step (buy steps check live prices themselves)") return end
+    if not ns.ahOpen then P("builder: open the AH to refresh prices") return end
+    if ns.pc then P("a price check is already running") return end
+    local cur = BB.Current()
+    if not cur.p then P("builder: pick an item you know first") return end
+    ns.PriceCheck(function() BB.cur = nil; ns.Refresh() end, BB.ChainIds(cur.p.r, cur.p.makers), "build", 0)
+  end)
+  w.refreshBtn = fb
   f:HookScript("OnShow", function() e:SetText(tostring(BB.Qty())) end)
 end
 

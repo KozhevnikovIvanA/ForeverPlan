@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.42.6"
+local VERSION = "0.42.7"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -7705,7 +7705,8 @@ end
 -- One button (key "Snipe: next action"); each press does ONE thing:
 --   Refresh <herb>    searches the herb you still need whose last search is oldest;
 --   Buy N <herb>      when that search (under 5 s old) has units from other sellers at or below the limit:
---                     asks the server for the price of N (never more than the batch still needs);
+--                     asks the server for the price of N (never more than the batch still needs), leaving 1 cheap
+--                     unit up as bait for undercutters (/fp snipe leave1 off to take everything);
 --   Confirm N @ price buys them (the game always needs this second click). A quote above the limit is cancelled.
 -- Limit per herb = baseline x (1 - discount), never above the herb's cap. Baseline = median over the last 60 min of
 -- the cheapest price backed by real depth (20 Dreamfoil/Icecap, 3 Lotus from other sellers; bait singles ignored), from every search you make (DB.floors) plus the 5-minute history (DB.shist).
@@ -7851,8 +7852,10 @@ do
       if need > 0 then
         todo[#todo + 1] = h
         local l, lim = Look(h), SN.Limit(h)
-        if l and lim and l.age <= FRESH and l.q > 0 then
-          local n = math.min(l.q, need)
+        -- leave 1 cheap unit up (0.42.7): it keeps luring undercutters, like the Fish window's bait
+        local keep = (SN.Cfg().leave1 ~= false) and 1 or 0
+        if l and lim and l.age <= FRESH and l.q - keep > 0 then
+          local n = math.min(l.q - keep, need)
           return { label = ("Buy %d %s"):format(n, ItemName(h.id)), text = head .. Lines(),
                    run = function()
                      ns.snipeSt = ns.snipeSt or {}
@@ -7880,6 +7883,7 @@ do
     if verb == "batch" and n and n > 0 then c.batch = math.floor(n)
     elseif verb == "disc" and n and n >= 0 and n < 50 then c.disc = n / 100
     elseif verb == "win" and n and n >= 5 then c.win = math.floor(n * 60)
+    elseif verb == "leave1" then c.leave1 = rest ~= "off"; P("snipe: leave 1 cheap unit up " .. (c.leave1 and "on" or "off"))
     elseif verb == "cap" then
       local name, price = rest:match("^(.-)%s+(%S+)$")
       local g = price and tonumber(price:match("([%d%.]+)g")) or 0
@@ -7890,7 +7894,7 @@ do
       if not hit or v <= 0 then P("usage: /fp snipe cap dreamfoil 0.54g") return end
       c.caps[hit.id] = v
     else
-      P("snipe: /fp snipe | batch 25 | disc 5 (%) | win 60 (minutes) | cap dreamfoil 0.54g")
+      P("snipe: /fp snipe | batch 25 | disc 5 (%) | win 60 (minutes) | cap dreamfoil 0.54g | leave1 on|off")
     end
     for _, h in ipairs(SN.HERBS) do
       P(("snipe: %s need %d, cap %s, limit %s"):format(ItemName(h.id), SN.Need(h), money(SN.Cap(h)), SN.Limit(h) and money(SN.Limit(h)) or "learning"))

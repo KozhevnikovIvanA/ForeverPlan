@@ -17,4 +17,7 @@
   <Binding name="FOREVERPLAN_FISH" category="ADDONS">
     ForeverPlan_Fish()
   </Binding>
+  <Binding name="FOREVERPLAN_SNIPE" category="ADDONS">
+    ForeverPlan_Snipe()
+  </Binding>
 </Bindings>

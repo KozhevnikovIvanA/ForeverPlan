@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.42.5"
+local VERSION = "0.42.6"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -888,6 +888,7 @@ local function SaveSample(id, kind, rows)
   pcall(SaveHistory, id, rows)
   local okT, errT = pcall(ns.TapeRecord, id, rows)
   if not okT then Log("tape: " .. tostring(errT)) end
+  if ns.SN and ns.SN.Note then pcall(ns.SN.Note, id, rows) end
   local r = {}
   for i = 1, math.min(#rows, 15) do
     local x = rows[i]
@@ -4566,7 +4567,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
       -- and at most +50% per unit); otherwise cancel and offer "Still buy" at the new price instead of retrying
       local tol = (ForeverPlan_Policy and ForeverPlan_Policy.buyTolerance) or { copper = 2000, pct = 0.5 }
       local extra = a1 and (a1 - q.maxUnit) * (q.qty or 1) or 0
-      if a1 and (a1 <= q.maxUnit or (extra <= (tol.copper or 2000) and a1 <= q.maxUnit * (1 + (tol.pct or 0.5)))) then
+      if a1 and (a1 <= q.maxUnit or (not q.strict and extra <= (tol.copper or 2000) and a1 <= q.maxUnit * (1 + (tol.pct or 0.5)))) then
         if a1 > q.maxUnit then P(("price moved to %s (max %s): +%s in total, accepted"):format(money(a1), money(q.maxUnit), money(extra))); Log(("quote %d over max by %d total, accepted"):format(q.itemID, extra)) end
         ns.quote = { itemID = q.itemID, qty = q.qty, unit = a1, total = a2 }
       else
@@ -4604,6 +4605,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
       if ns.BB and ns.BB.Spend then pcall(ns.BB.Spend, pb.itemID, pb.qty, pb.qty * (pb.unit or 0)) end
       if ns.WT and ns.WT.Spend then pcall(ns.WT.Spend, pb.itemID, pb.qty, pb.qty * (pb.unit or 0)) end
       if ns.FI and ns.FI.Spend then pcall(ns.FI.Spend, pb.itemID, pb.qty, pb.qty * (pb.unit or 0)) end
+      if ns.SN and ns.SN.Spend then pcall(ns.SN.Spend, pb.itemID, pb.qty, pb.qty * (pb.unit or 0)) end
       DB.mailIn = DB.mailIn or {}
       DB.mailIn[pb.itemID] = (DB.mailIn[pb.itemID] or 0) + (pb.qty or 0)   -- AH purchases arrive by mail
     end
@@ -7699,6 +7701,209 @@ do
   w.doBtn:SetSize(200, 26)
 end
 
+---------------------------------------------------------------- Snipe (0.42.6): catch cheap herb listings for a flask batch
+-- One button (key "Snipe: next action"); each press does ONE thing:
+--   Refresh <herb>    searches the herb you still need whose last search is oldest;
+--   Buy N <herb>      when that search (under 5 s old) has units from other sellers at or below the limit:
+--                     asks the server for the price of N (never more than the batch still needs);
+--   Confirm N @ price buys them (the game always needs this second click). A quote above the limit is cancelled.
+-- Limit per herb = baseline x (1 - discount), never above the herb's cap. Baseline = median cheapest price (other
+-- sellers) over the last 60 min, from every search you make (DB.floors) plus the 5-minute history (DB.shist).
+-- Need = per-flask amount x batch size - what you hold (bags + bank + mail).
+-- /fp snipe | batch 25 | disc 5 | win 60 | cap <herb> 0.54g
+do
+  local SN = {}
+  ns.SN = SN
+  local FRESH, MINPTS, MINSPAN = 5, 6, 300
+  SN.HERBS = {   -- Flask of Distilled Wisdom: per flask, default cap (copper)
+    { id = 13463, per = 30, cap = 5400 },    -- Dreamfoil 0.54g
+    { id = 13467, per = 10, cap = 2000 },    -- Icecap 0.20g
+    { id = 13468, per = 1, cap = 140000 },   -- Black Lotus 14g
+  }
+  function SN.Cfg()
+    DB.snipe = DB.snipe or {}
+    local c = DB.snipe
+    c.batch = c.batch or 25; c.disc = c.disc or 0.05; c.win = c.win or 3600; c.caps = c.caps or {}
+    return c
+  end
+  local tracked = {}
+  for _, h in ipairs(SN.HERBS) do tracked[h.id] = true end
+  -- every search of a tracked herb: note the cheapest price from other sellers (one point per 10 s, 48 h kept)
+  function SN.Note(id, rows)
+    if not tracked[id] or not DB or ns.ahNeutral then return end
+    local lo
+    for _, r in ipairs(rows) do if Others(r) > 0 and (r.unit or 0) > 0 then lo = r.unit break end end
+    if not lo then return end
+    DB.floors = DB.floors or {}
+    local L = DB.floors[id]; if not L then L = {}; DB.floors[id] = L end
+    local now = time()
+    local last = L[#L]
+    if last and now - last[1] < 10 then last[2] = math.min(last[2], math.floor(lo)) return end
+    L[#L + 1] = { now, math.floor(lo) }
+    if #L > 20000 or now - L[1][1] > 48 * 3600 then
+      local keep = {}
+      for _, p in ipairs(L) do if now - p[1] <= 48 * 3600 then keep[#keep + 1] = p end end
+      DB.floors[id] = keep
+    end
+  end
+  -- median cheapest price over the window, from DB.floors and the 5-minute DB.shist snapshots
+  function SN.Baseline(id)
+    local win, now, v, t0 = SN.Cfg().win, time(), {}, nil
+    for _, p in ipairs((DB.floors and DB.floors[id]) or {}) do
+      if now - p[1] <= win then v[#v + 1] = p[2]; t0 = t0 and math.min(t0, p[1]) or p[1] end
+    end
+    for _, line in ipairs((DB.shist and DB.shist[id]) or {}) do
+      local t, body = line:match("^(%d+)|(.*)$")
+      t = tonumber(t)
+      if t and now - t <= win then
+        for lvl in body:gmatch("[^;]+") do
+          local p, q, own = lvl:match("^(%d+):(%d+):(%d+)")
+          p, q, own = tonumber(p), tonumber(q), tonumber(own)
+          if p and q and own and q > own then v[#v + 1] = p; t0 = t0 and math.min(t0, t) or t break end
+        end
+      end
+    end
+    if #v < MINPTS or not t0 or now - t0 < MINSPAN then return nil, #v end
+    table.sort(v)
+    return v[math.floor((#v + 1) / 2)], #v
+  end
+  function SN.Cap(h) return SN.Cfg().caps[h.id] or h.cap end
+  function SN.Limit(h)
+    local b = SN.Baseline(h.id)
+    if not b then return nil end
+    return math.min(SN.Cap(h), math.floor(b * (1 - SN.Cfg().disc)))
+  end
+  function SN.Need(h) return math.max(0, h.per * SN.Cfg().batch - ns.WT.Held(h.id)) end
+  local function Look(h)
+    local s = ns.searchCache and ns.searchCache[h.id]
+    if not (s and s.rows and not s.pending) then return nil end
+    local lim, lo, q = SN.Limit(h), nil, 0
+    for _, r in ipairs(s.rows) do
+      local o = Others(r)
+      if o > 0 and (r.unit or 0) > 0 then
+        lo = lo or r.unit
+        if lim and r.unit <= lim then q = q + o end
+      end
+    end
+    return { lo = lo, q = q, age = GetTime() - (s.time or 0) }
+  end
+  function SN.Spend(id, qty, total)
+    if not tracked[id] then return end
+    DB.snipePaid = DB.snipePaid or {}
+    local p = DB.snipePaid[id] or { q = 0, c = 0 }
+    p.q, p.c, p.t = p.q + (qty or 0), p.c + (total or 0), time()
+    DB.snipePaid[id] = p
+  end
+  local function Lines()
+    local out = {}
+    for _, h in ipairs(SN.HERBS) do
+      local b, n = SN.Baseline(h.id)
+      local lim, l, need = SN.Limit(h), Look(h), SN.Need(h)
+      local p = DB.snipePaid and DB.snipePaid[h.id]
+      out[#out + 1] = ("%s%s|r  need %d  base %s  limit %s  now %s%s"):format(need > 0 and "|cffffffff" or "|cff888888", ItemName(h.id), need,
+        b and money(b) or ("learning " .. (n or 0) .. "/" .. MINPTS), lim and ("|cff33ff33" .. money(lim) .. "|r") or "-",
+        l and l.lo and money(math.floor(l.lo)) or "-", (p and p.q > 0) and ("  paid avg " .. money(math.floor(p.c / p.q))) or "")
+    end
+    return table.concat(out, "\n")
+  end
+  function SN.Decide()
+    local c = SN.Cfg()
+    local head = ("Batch %d flasks, buy at %d%% under the %d-min median.\n"):format(c.batch, math.floor(c.disc * 100 + 0.5), math.floor(c.win / 60))
+    if not ns.ahOpen then return { label = "(open the AH)", text = head .. Lines() } end
+    local pb, q, qp = ns.pendingBuy, ns.quote, ns.quotePending
+    if pb and tracked[pb.itemID] then return { label = "Buying...", text = head .. Lines() } end
+    if q and tracked[q.itemID] then
+      local h; for _, x in ipairs(SN.HERBS) do if x.id == q.itemID then h = x end end
+      local lim = h and SN.Limit(h)
+      local left = C_AuctionHouse.GetQuoteDurationRemaining and C_AuctionHouse.GetQuoteDurationRemaining()
+      if (left and left <= 0) or not lim or q.unit > lim then
+        if not lim or q.unit > lim then pcall(C_AuctionHouse.CancelCommoditiesPurchase) end
+        ns.quote = nil
+      else
+        return { label = ("Confirm %d %s @ %s"):format(q.qty, ItemName(q.itemID), money(math.floor(q.unit))),
+                 text = head .. ("%d for %s in total.\n"):format(q.qty, money(q.total)) .. Lines(),
+                 run = function()
+                   ns.quote = nil
+                   local sc = ns.searchCache and ns.searchCache[q.itemID]; if sc then sc.time = 0 end
+                   local t0 = GetTime()
+                   ns.snipeSt = ns.snipeSt or {}
+                   ns.pendingBuy = { st = ns.snipeSt, itemID = q.itemID, qty = q.qty, unit = q.unit, t = t0 }
+                   if call(C_AuctionHouse.ConfirmCommoditiesPurchase, q.itemID, q.qty) then
+                     Log(("snipe confirm %d x%d @%d"):format(q.itemID, q.qty, math.floor(q.unit)))
+                     C_Timer.After(20, function() local p = ns.pendingBuy; if p and p.t == t0 then ns.pendingBuy = nil end end)
+                   else ns.pendingBuy = nil end
+                 end }
+      end
+    end
+    if qp and tracked[qp.itemID] then
+      if GetTime() - (qp.t or 0) > 5 then ns.quotePending = nil else return { label = "(price check...)", text = head .. Lines() } end
+    end
+    if ns.pc then return { label = "(wait)", text = "Another window is checking prices.\n" .. Lines() } end
+    -- a fresh search with cheap units: buy them
+    local todo = {}
+    for _, h in ipairs(SN.HERBS) do
+      local need = SN.Need(h)
+      if need > 0 then
+        todo[#todo + 1] = h
+        local l, lim = Look(h), SN.Limit(h)
+        if l and lim and l.age <= FRESH and l.q > 0 then
+          local n = math.min(l.q, need)
+          return { label = ("Buy %d %s"):format(n, ItemName(h.id)), text = head .. Lines(),
+                   run = function()
+                     ns.snipeSt = ns.snipeSt or {}
+                     ns.quotePending = { itemID = h.id, qty = n, maxUnit = lim, strict = true, t = GetTime(), st = ns.snipeSt }
+                     if not call(C_AuctionHouse.StartCommoditiesPurchase, h.id, n) then ns.quotePending = nil end
+                   end }
+        end
+      end
+    end
+    if #todo == 0 then return { label = "(batch ready)", text = head .. "Everything for the batch is in hand: craft it.\n" .. Lines() } end
+    -- refresh the herb whose search is oldest
+    local pick, oldest = nil, -1
+    for _, h in ipairs(todo) do
+      local l = Look(h)
+      local a = l and l.age or 1e9
+      if a > oldest then pick, oldest = h, a end
+    end
+    return { label = "Refresh " .. ItemName(pick.id), text = head .. Lines(), run = function() DoSearch(pick.id) end }
+  end
+  function SN.Command(arg)
+    local c = SN.Cfg()
+    local verb, rest = (arg or ""):lower():match("^(%S*)%s*(.-)%s*$")
+    if verb == "" then ns.ShowWin("snipe", true) return end
+    local n = tonumber(rest)
+    if verb == "batch" and n and n > 0 then c.batch = math.floor(n)
+    elseif verb == "disc" and n and n >= 0 and n < 50 then c.disc = n / 100
+    elseif verb == "win" and n and n >= 5 then c.win = math.floor(n * 60)
+    elseif verb == "cap" then
+      local name, price = rest:match("^(.-)%s+(%S+)$")
+      local g = price and tonumber(price:match("([%d%.]+)g")) or 0
+      local sv = price and tonumber(price:match("([%d%.]+)s")) or 0
+      local v = math.floor(g * 10000 + sv * 100 + 0.5)
+      local hit
+      for _, h in ipairs(SN.HERBS) do if name and ItemName(h.id):lower():find(name, 1, true) then hit = h end end
+      if not hit or v <= 0 then P("usage: /fp snipe cap dreamfoil 0.54g") return end
+      c.caps[hit.id] = v
+    else
+      P("snipe: /fp snipe | batch 25 | disc 5 (%) | win 60 (minutes) | cap dreamfoil 0.54g")
+    end
+    for _, h in ipairs(SN.HERBS) do
+      P(("snipe: %s need %d, cap %s, limit %s"):format(ItemName(h.id), SN.Need(h), money(SN.Cap(h)), SN.Limit(h) and money(SN.Limit(h)) or "learning"))
+    end
+    ns.Refresh()
+  end
+  table.insert(ORDER, "snipe")
+  WIN_NAME.snipe = "Snipe"
+  DEFAULT_POS.snipe = { "CENTER", "CENTER", -360, -40 }
+  BINDING_NAME_FOREVERPLAN_SNIPE = "Snipe: next action"
+  function ForeverPlan_Snipe() ns.Press("snipe") end
+  local w = MakeWin("snipe", function() return SN.Decide() end, "ForeverPlanSnipeButton")
+  w.f:SetSize(470, 150)
+  if w.f.SetBackdropColor then w.f:SetBackdropColor(0.02, 0.06, 0.06, 0.9) end
+  w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 8, -24); w.body:SetPoint("RIGHT", -8, 0); w.body:SetHeight(80)
+  w.doBtn:SetSize(240, 26)
+end
+
 ---------------------------------------------------------------- Gear window: upgrades on the AH for your character
 -- Candidates come from the last full scan (every armor/weapon listing with its random-stat suffix) and your live
 -- searches. Stats are read from the item tooltips (yours from what you wear), scored with the weights in Gear.lua,
@@ -9139,6 +9344,7 @@ SlashCmdList.FOREVERPLAN = function(msg)
   elseif verb == "vuhdo" or verb == "vd" then ns.VD.Command(arg)
   elseif verb == "clog" or verb == "combatlog" then ns.CL.Command(arg)
   elseif verb == "tape" then ns.TapeCommand(arg)
+  elseif verb == "snipe" then ns.SN.Command(arg)
   elseif verb == "watch" then ns.WT.Command(arg)
   elseif verb == "fish" then ns.FI.Command(arg)
   elseif msg == "replog" then ns.RepLogPrint()

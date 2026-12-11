@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.42.9"
+local VERSION = "0.43.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -7717,14 +7717,15 @@ do
   ns.SN = SN
   local FRESH, MINPTS, MINSPAN = 5, 6, 300
   SN.HERBS = {   -- Flask of Distilled Wisdom: per flask, default cap (copper)
-    { id = 13463, per = 30, cap = 5400, depth = 20 },    -- Dreamfoil 0.54g
-    { id = 13467, per = 10, cap = 2000, depth = 20 },    -- Icecap 0.20g
-    { id = 13468, per = 1, cap = 140000, depth = 3 },    -- Black Lotus 14g
+    { id = 13463, per = 30, cap = 5400, depth = 20, leave = true },     -- Dreamfoil 0.54g, leave 1 up as bait
+    { id = 13467, per = 10, cap = 2000, depth = 20, leave = true },     -- Icecap 0.20g, leave 1 up as bait
+    { id = 13468, per = 1, cap = 140000, depth = 3, leave = false },    -- Black Lotus 14g, buy every cheap one
   }
   function SN.Cfg()
     DB.snipe = DB.snipe or {}
     local c = DB.snipe
     c.batch = c.batch or 25; c.disc = c.disc or 0.05; c.win = c.win or 3600; c.caps = c.caps or {}; c.every = c.every or 0.5
+    c.target = c.target or {}; c.leave = c.leave or {}
     return c
   end
   -- baseline price = the cheapest price with at least `depth` units from other sellers at or below it, so a bait
@@ -7779,7 +7780,11 @@ do
     if not b then return nil end
     return math.min(SN.Cap(h), math.floor(b * (1 - SN.Cfg().disc)))
   end
-  function SN.Need(h) return math.max(0, h.per * SN.Cfg().batch - ns.WT.Held(h.id)) end
+  -- how many to hold in total: set per herb in the window, else per-flask amount x batch
+  function SN.Target(h) local c = SN.Cfg(); return c.target[h.id] or h.per * c.batch end
+  function SN.Need(h) return math.max(0, SN.Target(h) - ns.WT.Held(h.id)) end
+  -- leave 1 cheap unit up as bait (per herb, set in the window)
+  function SN.Leave(h) local v = SN.Cfg().leave[h.id]; if v == nil then return h.leave end return v end
   local function Look(h)
     local s = ns.searchCache and ns.searchCache[h.id]
     if not (s and s.rows and not s.pending) then return nil end
@@ -7801,6 +7806,7 @@ do
     DB.snipePaid[id] = p
   end
   local function Lines()
+    if SN.w then return "" end   -- the window shows them as rows
     local out = {}
     for _, h in ipairs(SN.HERBS) do
       local b, n = SN.Baseline(h.id)
@@ -7813,9 +7819,9 @@ do
     return table.concat(out, "\n")
   end
   local function FindDeal()
-    local keep = (SN.Cfg().leave1 ~= false) and 1 or 0
     for _, h in ipairs(SN.HERBS) do
       local need = SN.Need(h)
+      local keep = SN.Leave(h) and 1 or 0
       if need > 0 then
         local l, lim = Look(h), SN.Limit(h)
         if l and lim and l.age <= FRESH and l.q - keep > 0 then return h, math.min(l.q - keep, need), lim end
@@ -7835,7 +7841,8 @@ do
   end
   function SN.Decide()
     local c = SN.Cfg()
-    local head = ("Batch %d flasks, buy at %d%% under the %d-min median.\n"):format(c.batch, math.floor(c.disc * 100 + 0.5), math.floor(c.win / 60))
+    local head = SN.w and "" or ("Batch %d flasks, buy at %d%% under the %d-min median.\n"):format(c.batch, math.floor(c.disc * 100 + 0.5), math.floor(c.win / 60))
+    if SN.w then pcall(SN.Fill) end
     if not ns.ahOpen then return { label = "(open the AH)", text = head .. Lines() } end
     local pb, q, qp = ns.pendingBuy, ns.quote, ns.quotePending
     if pb and tracked[pb.itemID] then return { label = "Buying...", text = head .. Lines() } end
@@ -7869,7 +7876,7 @@ do
     -- a fresh search with cheap units (leaving 1 up as bait, 0.42.7): buy them
     local h, n, lim = FindDeal()
     if h then
-      return { label = ("Buy %d %s"):format(n, ItemName(h.id)), text = head .. Lines(),
+      return { label = ("Buy %d %s at <= %s"):format(n, ItemName(h.id), money(lim)), text = head .. Lines(),
                run = function()
                  ns.snipeSt = ns.snipeSt or {}
                  ns.quotePending = { itemID = h.id, qty = n, maxUnit = lim, strict = true, t = GetTime(), st = ns.snipeSt }
@@ -7909,13 +7916,13 @@ do
     local verb, rest = (arg or ""):lower():match("^(%S*)%s*(.-)%s*$")
     if verb == "" then ns.ShowWin("snipe", true) return end
     local n = tonumber(rest)
-    if verb == "batch" and n and n > 0 then c.batch = math.floor(n)
+    if verb == "batch" and n and n > 0 then c.batch = math.floor(n); c.target = {}
     elseif verb == "disc" and n and n >= 0 and n < 50 then c.disc = n / 100
     elseif verb == "win" and n and n >= 5 then c.win = math.floor(n * 60)
     elseif verb == "auto" then c.auto = rest ~= "off"; P("snipe: auto-refresh " .. (c.auto and "on" or "off"))
     elseif verb == "every" and n and n >= 0.2 then c.every = n; P(("snipe: one search every %.2f s"):format(n))
     elseif verb == "sound" then c.sound = rest ~= "off"; P("snipe: sound on a deal " .. (c.sound and "on" or "off"))
-    elseif verb == "leave1" then c.leave1 = rest ~= "off"; P("snipe: leave 1 cheap unit up " .. (c.leave1 and "on" or "off"))
+    elseif verb == "leave1" then for _, h in ipairs(SN.HERBS) do c.leave[h.id] = rest ~= "off" end; P("snipe: leave 1 cheap unit up " .. (rest ~= "off" and "on" or "off") .. " for all herbs")
     elseif verb == "cap" then
       local name, price = rest:match("^(.-)%s+(%S+)$")
       local g = price and tonumber(price:match("([%d%.]+)g")) or 0
@@ -7939,32 +7946,101 @@ do
   BINDING_NAME_FOREVERPLAN_SNIPE = "Snipe: next action"
   function ForeverPlan_Snipe() ns.Press("snipe") end
   local w = MakeWin("snipe", function() return SN.Decide() end, "ForeverPlanSnipeButton")
-  w.f:SetSize(500, 150)
-  if w.f.SetBackdropColor then w.f:SetBackdropColor(0.02, 0.06, 0.06, 0.9) end
-  w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 8, -24); w.body:SetPoint("RIGHT", -8, 0); w.body:SetHeight(80)
-  w.doBtn:SetSize(240, 26)
-  -- refresh interval in the window (0.42.9): seconds between auto searches, default 0.5, steps of 0.1
-  local lbl = w.f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  lbl:SetPoint("BOTTOMLEFT", 318, 14); lbl:SetText("Every")
-  local eb = CreateFrame("EditBox", nil, w.f, "InputBoxTemplate")
-  eb:SetSize(36, 18); eb:SetPoint("LEFT", lbl, "RIGHT", 8, 0); eb:SetAutoFocus(false)
-  local unit = w.f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  unit:SetPoint("LEFT", eb, "RIGHT", 2, 0); unit:SetText("s")
-  local function Show() eb:SetText(("%.1f"):format(SN.Cfg().every or 0.5)) end
-  local function Set(v)
-    v = tonumber(v)
-    if v then SN.Cfg().every = math.max(0.2, math.min(10, math.floor(v * 10 + 0.5) / 10)) end
-    Show()
+  SN.w = w
+  local f = w.f
+  f:SetSize(600, 236)
+  if f.SetBackdropColor then f:SetBackdropColor(0.02, 0.06, 0.06, 0.9) end
+  w.doBtn:SetSize(260, 26)
+  local function Txt(t, x, y, font, width, just)
+    local l = f:CreateFontString(nil, "OVERLAY", font or "GameFontNormalSmall")
+    l:SetPoint("TOPLEFT", x, y); l:SetText(t or "")
+    if width then l:SetWidth(width); l:SetJustifyH(just or "LEFT") end
+    return l
   end
-  eb:SetScript("OnEnterPressed", function() Set(eb:GetText()); eb:ClearFocus() end)
-  eb:SetScript("OnEditFocusLost", function() Set(eb:GetText()) end)
-  eb:SetScript("OnEscapePressed", function() Show(); eb:ClearFocus() end)
-  for k, d in ipairs({ -0.1, 0.1 }) do
-    local b = CreateFrame("Button", nil, w.f, "UIPanelButtonTemplate")
-    b:SetSize(22, 20); b:SetPoint("LEFT", unit, "RIGHT", 6 + (k - 1) * 24, 0); b:SetText(d < 0 and "-" or "+")
-    b:SetScript("OnClick", function() Set((SN.Cfg().every or 0.5) + d) end)
+  -- an edit box that shows get() and passes what you type to set(text); re-shown after each edit
+  local boxes = {}
+  local function Box(x, y, wd, get, set)
+    local e = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
+    e:SetSize(wd, 18); e:SetPoint("TOPLEFT", x, y); e:SetAutoFocus(false)
+    local function show() if not e:HasFocus() then e:SetText(get()) end end
+    e:SetScript("OnEnterPressed", function() set(e:GetText()); e:ClearFocus(); e:SetText(get()); ns.Refresh() end)
+    e:SetScript("OnEditFocusLost", function() set(e:GetText()); e:SetText(get()); ns.Refresh() end)
+    e:SetScript("OnEscapePressed", function() e:ClearFocus(); e:SetText(get()) end)
+    boxes[#boxes + 1] = show
+    return e
   end
-  w.f:HookScript("OnShow", Show)
+  local function G(c) return ("%.2f"):format((c or 0) / 10000) end   -- copper -> "0.54" (gold)
+  local function ParseG(t)
+    t = tostring(t or ""):lower():gsub("%s", "")
+    local g = tonumber(t:match("^([%d%.]+)g?$"))
+    if g then return math.floor(g * 10000 + 0.5) end
+    local gg = tonumber(t:match("([%d%.]+)g")) or 0
+    local sv = tonumber(t:match("([%d%.]+)s")) or 0
+    local v = math.floor(gg * 10000 + sv * 100 + 0.5)
+    return v > 0 and v or nil
+  end
+  -- top line: batch, discount, baseline window, refresh interval, auto on/off
+  local y0 = -26
+  Txt("Batch", 10, y0 - 2); Box(48, y0, 34, function() return tostring(SN.Cfg().batch) end,
+    function(t) local v = tonumber(t); if v and v >= 1 and math.floor(v) ~= SN.Cfg().batch then SN.Cfg().batch = math.floor(v); SN.Cfg().target = {} end end)
+  Txt("flasks", 88, y0 - 2)
+  Txt("Buy", 140, y0 - 2); Box(166, y0, 26, function() return tostring(math.floor(SN.Cfg().disc * 100 + 0.5)) end,
+    function(t) local v = tonumber(t); if v and v >= 0 and v < 50 then SN.Cfg().disc = v / 100 end end)
+  Txt("% under the median of", 196, y0 - 2); Box(322, y0, 26, function() return tostring(math.floor(SN.Cfg().win / 60)) end,
+    function(t) local v = tonumber(t); if v and v >= 5 then SN.Cfg().win = math.floor(v * 60) end end)
+  Txt("min", 352, y0 - 2)
+  Txt("Refresh", 392, y0 - 2); Box(440, y0, 30, function() return ("%.1f"):format(SN.Cfg().every or 0.5) end,
+    function(t) local v = tonumber(t); if v then SN.Cfg().every = math.max(0.2, math.min(10, math.floor(v * 10 + 0.5) / 10)) end end)
+  Txt("s", 474, y0 - 2)
+  local auto = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate")
+  auto:SetSize(22, 22); auto:SetPoint("TOPLEFT", 500, y0 + 2)
+  Txt("auto", 522, y0 - 2)
+  auto:SetScript("OnClick", function(self) SN.Cfg().auto = self:GetChecked() and true or false; ns.Refresh() end)
+  -- one row per herb
+  local COLS = { { "Herb", 10, 86, "LEFT" }, { "Have +need", 98, 70, "RIGHT" }, { "Target", 172, 40, "RIGHT" }, { "Ceiling", 218, 44, "RIGHT" },
+                 { "Leave 1", 266, 44, "LEFT" }, { "Median", 312, 52, "RIGHT" }, { "Buy at", 368, 52, "RIGHT" }, { "Now", 424, 52, "RIGHT" },
+                 { "Paid avg", 480, 60, "RIGHT" } }
+  for _, col in ipairs(COLS) do Txt(col[1], col[2], -52, "GameFontDisableSmall", col[3], col[4]) end
+  local rows = {}
+  for i, h in ipairs(SN.HERBS) do
+    local y = -68 - (i - 1) * 24
+    local r = {}
+    r.name = Txt(ItemName(h.id), 10, y - 2, "GameFontHighlightSmall", 86)
+    r.hold = Txt("", 98, y - 2, "GameFontHighlightSmall", 70, "RIGHT")
+    Box(178, y, 36, function() return tostring(SN.Target(h)) end,
+      function(t) local v = tonumber(t); if v and v >= 0 and math.floor(v) ~= SN.Target(h) then SN.Cfg().target[h.id] = math.floor(v) end end)
+    Box(222, y, 42, function() return G(SN.Cap(h)) end,
+      function(t) local v = ParseG(t); if v then SN.Cfg().caps[h.id] = v end end)
+    r.leave = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate")
+    r.leave:SetSize(22, 22); r.leave:SetPoint("TOPLEFT", 274, y + 2)
+    r.leave:SetScript("OnClick", function(self) SN.Cfg().leave[h.id] = self:GetChecked() and true or false; ns.Refresh() end)
+    r.base = Txt("", 312, y - 2, "GameFontHighlightSmall", 52, "RIGHT")
+    r.lim = Txt("", 368, y - 2, "GameFontHighlightSmall", 52, "RIGHT")
+    r.now = Txt("", 424, y - 2, "GameFontHighlightSmall", 52, "RIGHT")
+    r.paid = Txt("", 480, y - 2, "GameFontHighlightSmall", 60, "RIGHT")
+    rows[i] = r
+  end
+  w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 10, -68 - #SN.HERBS * 24 - 4); w.body:SetPoint("RIGHT", -8, 0); w.body:SetHeight(36)
+  function SN.Fill()
+    for _, show in ipairs(boxes) do show() end
+    auto:SetChecked(SN.Cfg().auto ~= false)
+    for i, h in ipairs(SN.HERBS) do
+      local r = rows[i]
+      local held, need = ns.WT.Held(h.id), SN.Need(h)
+      local b, n = SN.Baseline(h.id)
+      local lim, l = SN.Limit(h), Look(h)
+      local p = DB.snipePaid and DB.snipePaid[h.id]
+      r.name:SetText((need > 0 and "" or "|cff888888") .. ItemName(h.id))
+      r.hold:SetText(need > 0 and ("%d |cffffd100+%d|r"):format(held, need) or ("|cff33ff33%d done|r"):format(held))
+      r.leave:SetChecked(SN.Leave(h) and true or false)
+      r.base:SetText(b and G(b) or ("|cff888888learn " .. (n or 0) .. "/" .. MINPTS .. "|r"))
+      r.lim:SetText(lim and ("|cff33ff33" .. G(lim) .. "|r") or "-")
+      local fresh = l and l.age <= FRESH
+      r.now:SetText(l and l.lo and (((lim and l.lo <= lim) and "|cff33ff33" or (fresh and "" or "|cff888888")) .. G(l.lo) .. "|r") or "-")
+      r.paid:SetText(p and p.q > 0 and G(p.c / p.q) or "")
+    end
+  end
+  f:HookScript("OnShow", function() pcall(SN.Fill) end)
 end
 
 ---------------------------------------------------------------- Gear window: upgrades on the AH for your character

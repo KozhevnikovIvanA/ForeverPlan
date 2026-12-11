@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.43.6"
+local VERSION = "0.43.7"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -2725,8 +2725,8 @@ do
   function ns.FavorPlan(target)
     nameIndex = nil
     local have, pend = CurrencyByName("Merchant's Favor") or 0, PendingFavor()
-    local need = (target or 0) - have - pend
-    if need <= 0 then return nil, ("You have %d Favor and %d coming from crates in bags/mail: %d is covered."):format(have, pend, target or 0) end
+    local need = target or 0   -- 0.43.7: the Favor to BUY (what you hold or have in crates is shown, not subtracted)
+    if need <= 0 then return nil, "Type how much Favor to buy." end
     local rowsC, used, ownUsed = {}, {}, {}
     local function rows(id) rowsC[id] = rowsC[id] or ScanRows(id); return rowsC[id] end
     local plan, favor, net, up, last, why = {}, 0, 0, 0, 0, nil
@@ -2800,7 +2800,7 @@ do
     for _, p in ipairs(pl.list) do
       parts[#parts + 1] = ("%d %s <= %s"):format(p.qty, (ItemName(p.id):gsub("^Waylaid Crate: ", "")), money(p.ceil))
     end
-    return ("Need %d (have %d, %d coming). Plan: +%d Favor for %s up front, %s net after the silver back = %s per Favor.\nBuy: %s.%s"):format(
+    return ("Buy %d Favor (you have %d, %d more in crates). Plan: +%d Favor for %s up front, %s net after the silver back = %s per Favor.\nBuy: %s.%s"):format(
       pl.need, pl.have, pl.pend, pl.favor, money(pl.up), money(pl.net), money(math.floor(pl.per)),
       table.concat(parts, ", "), pl.favor < pl.need and ("\n|cffffaa00Short by %d: %s.|r"):format(pl.need - pl.favor, tostring(pl.why)) or "")
   end
@@ -2814,12 +2814,13 @@ do
 
   ns.FavorProjectRunning = Running
   -- the Work-plan project from a plan made by ns.FavorPlan
-  function ns.FavorStart(pl)
+  function ns.FavorStart(pl, replace)
     local target = pl.target
-    if Running() then P("favor project: a project is still running in the Work tab; finish it (or /fp reset) first"); return end
+    if Running() and not replace then P("favor project: a project is still running in the Work tab; finish it (or /fp reset) first"); return end
+    if Running() then P(("favor project: replaced the Work plan '%s'"):format(tostring(DB.genPlan and DB.genPlan.title))); Log("favor project replaces " .. tostring(DB.genPlan and DB.genPlan.id)) end
     local steps = {}
     local function S(t) steps[#steps + 1] = t end
-    S({ type = "note", text = ("Favor project: %d Favor target.\n%s\nAt an Alliance AH, press."):format(target, ns.FavorPlanText(pl)) })
+    S({ type = "note", text = ("Favor project: buy %d Favor.\n%s\nAt an Alliance AH, press."):format(target, ns.FavorPlanText(pl)) })
     local crates = {}
     for _, p in ipairs(pl.list) do
       -- no fast path: a search shows the book and only what is listed at or under the ceiling is quoted
@@ -2837,9 +2838,9 @@ do
     end
     S({ type = "note", text = "Go to the Three Corners camp, Redridge (10.5, 72.7). Press." })
     S({ type = "turnin", qty = nCr, accept = true, match = "crate", where = ("Marcy Baker (9.6, 70.9): hand in the %d filled crates. Talk to her, then press once per dialog step."):format(nCr) })
-    S({ type = "note", text = ("Done: about +%d Favor (target %d). Check the Favor count, then buy the recipes from Nina Surefire (10.8, 72.4)."):format(pl.favor, target) })
+    S({ type = "note", text = ("Done: about +%d Favor (asked %d). Check the Favor count, then buy the recipes from Nina Surefire (10.8, 72.4)."):format(pl.favor, target) })
     local id = "fav-" .. date("%m%d-%H%M%S")
-    DB.genPlan = { id = id, title = ("Favor %d"):format(target), steps = steps, active = true, made = time() }
+    DB.genPlan = { id = id, title = ("Favor +%d"):format(target), steps = steps, active = true, made = time() }
     DB.favorTarget = target
     Log(("favor project %s: target %d, need %d, plan +%d, net %d, up %d"):format(id, target, pl.need, pl.favor, pl.net, pl.up))
     P(("favor project made: +%d Favor, %s net, %d steps. It's the Work plan now: press the Plan key."):format(pl.favor, money(pl.net), #steps))
@@ -9660,7 +9661,7 @@ do
   local f = w.f
   f:SetSize(640, 360)
   if f.SetBackdropColor then f:SetBackdropColor(0.06, 0.03, 0.09, 0.93) end
-  w.doBtn:SetSize(300, 26)
+  w.doBtn:SetSize(400, 26)
   w.skipBtn:Hide()
   local function Txt(t, x, y, font, width, just)
     local l = f:CreateFontString(nil, "OVERLAY", font or "GameFontNormalSmall")
@@ -9686,9 +9687,10 @@ do
 
   -- inputs
   local y1 = -28
-  Txt("Favor needed", 12, y1 - 3, "GameFontNormal")
+  Txt("Favor to buy", 12, y1 - 3, "GameFontNormal")
   local needBox = Box(112, y1, 46, 4); needBox:SetText("240")
-  Txt("(total you want to have; what you hold and crates in bags count)", 168, y1 - 3, "GameFontDisableSmall")
+  needBox:SetScript("OnTextChanged", function(self, user) if user and FV.plan then FV.plan = nil; ns.Refresh() end end)
+  Txt("(on top of what you have)", 168, y1 - 3, "GameFontDisableSmall")
   local planBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
   planBtn:SetSize(90, 22); planBtn:SetPoint("TOPRIGHT", -14, y1 + 1); planBtn:SetText("Plan")
   planBtn:SetScript("OnClick", function() FV.Plan() end)
@@ -9744,7 +9746,7 @@ do
   function FV.Fill()
     local have, pend = CurrencyByName("Merchant's Favor") or 0, PendingFavor()
     local t = tonumber(needBox:GetText()) or 0
-    status:SetText(("You have |cffffffff%d|r Favor, |cffffffff%d|r more in crates in bags/mail.  To buy: |cffffd100%d|r."):format(have, pend, math.max(0, t - have - pend)))
+    status:SetText(("You have |cffffffff%d|r Favor, about |cffffffff%d|r more in crates in bags/mail (hand them in at Marcy Baker). Buying: |cffffd100%d|r."):format(have, pend, t))
     local pl = FV.plan
     local gl = pl and pl.groups or {}
     for i = 1, NR do
@@ -9787,12 +9789,17 @@ do
       local pc = ns.pc
       return { label = pc and ("Searching %d/%d..."):format(pc.i or 0, #(pc.ids or {})) or "Searching...", text = "" }
     end
-    if ns.FavorProjectRunning and ns.FavorProjectRunning() then
-      return { label = "Open the Work plan", text = "A project is running in the Work tab: press the Plan key there.", run = function() ns.ShowWin("plan", true) end }
-    end
     local pl = FV.plan
-    if not pl then return { label = "Plan", text = ns.ahOpen and "" or "At the AH the plan uses live prices.", run = FV.Plan } end
+    local running = ns.FavorProjectRunning and ns.FavorProjectRunning()
+    local cur = running and DB.genPlan and DB.genPlan.title or nil
+    if not pl then
+      return { label = "Plan", text = (running and ("Work plan now: '%s' (still running). "):format(cur) or "") .. (ns.ahOpen and "" or "At the AH the plan uses live prices."), run = FV.Plan }
+    end
     if time() - (pl.made or 0) > 600 then return { label = "Re-plan (prices over 10 min old)", text = "", run = FV.Plan } end
+    if running then
+      return { label = ("Start: +%d Favor (replaces '%s')"):format(pl.favor, cur), text = ("The Work plan '%s' is not finished: starting replaces it. Hand in any filled crates you hold anyway (Marcy Baker)."):format(cur),
+               run = function() if ns.FavorStart(pl, true) then FV.plan = nil end end }
+    end
     return { label = ("Start project: +%d Favor"):format(pl.favor), text = "Makes the Work-plan project: buy, mailbox, fill, hand in at Marcy Baker.",
              run = function() if ns.FavorStart(pl) then FV.plan = nil end end }
   end

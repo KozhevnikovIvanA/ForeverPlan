@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.43.7"
+local VERSION = "0.43.8"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -2855,6 +2855,79 @@ do
   end
 
   -- /fp favor <N>: live prices first when the AH is open (about 20 searches), then the project
+  -- 0.43.8: "finish my crates": fill every Waylaid Crate in bags (with fills you hold; the cheapest fill is bought
+  -- for the rest) and hand in every filled crate. Replaces the Work plan.
+  function ns.FavorFinishProject()
+    nameIndex = nil
+    local steps, buys, fills, nFill = {}, {}, {}, 0
+    local function S(t) steps[#steps + 1] = t end
+    local ownLeft, rowsC, used = {}, {}, {}
+    local function own(id) if ownLeft[id] == nil then ownLeft[id] = ItemCount(id) end return ownLeft[id] end
+    for _, x in ipairs(FillDefs()) do
+      local left = ItemCount(x.id)
+      if left > 0 then
+        nFill = nFill + left
+        -- fills you already hold first, the bundle you have most of first
+        local opts = {}
+        for _, bd in ipairs(x.def.bundles) do local bid = IdByName(bd[1]); if bid then opts[#opts + 1] = { name = bd[1], id = bid, q = bd[2] } end end
+        table.sort(opts, function(a, b) return math.floor(own(a.id) / a.q) > math.floor(own(b.id) / b.q) end)
+        for _, o in ipairs(opts) do
+          local k = math.min(left, math.floor(own(o.id) / o.q))
+          if k > 0 then
+            fills[#fills + 1] = { crate = x.id, bundle = o.name, qty = k }
+            ownLeft[o.id], left = own(o.id) - k * o.q, left - k
+          end
+        end
+        -- the rest: buy the cheapest bundle, priced listing by listing
+        while left > 0 do
+          local best
+          for _, o in ipairs(opts) do
+            rowsC[o.id] = rowsC[o.id] or ScanRows(o.id)
+            local c, lastP = TakeCost(rowsC[o.id], used[o.id] or 0, o.q)
+            if c and (not best or c < best.c) then best = { o = o, c = c, lastP = lastP } end
+          end
+          if not best then break end
+          local o = best.o
+          used[o.id] = (used[o.id] or 0) + o.q
+          local b = buys[o.id] or { id = o.id, qty = 0, max = 0, cost = 0 }
+          buys[o.id] = b
+          b.qty, b.max, b.cost = b.qty + o.q, math.max(b.max, best.lastP or 0), b.cost + best.c
+          fills[#fills + 1] = { crate = x.id, bundle = o.name, qty = 1 }
+          left = left - 1
+        end
+        if left > 0 then P(("finish crates: no fill listed for %d %s: fill them by hand"):format(left, ItemName(x.id))) end
+      end
+    end
+    local sealed = 0
+    for id, n in pairs(BagRange(0, BAG_LAST)) do local nm = ItemName(id); if nm:find("^Sealed") and nm:find("Crate", 1, true) then sealed = sealed + n end end
+    if nFill + sealed == 0 then P("finish crates: no Waylaid or sealed crates in your bags"); return end
+    local cost = 0
+    for _, b in pairs(buys) do cost = cost + b.cost end
+    S({ type = "note", text = ("Finish crates: fill %d, hand in %d.%s Press."):format(nFill, nFill + sealed, cost > 0 and (" Fills to buy: ~%s."):format(money(cost)) or "") })
+    if next(buys) then
+      for _, b in pairs(buys) do S({ type = "buy", itemID = b.id, qty = b.qty, maxUnit = math.ceil(b.max * 1.02) + 1 }) end
+      S({ type = "note", text = "Mailbox: collect the fills. Press." })
+    end
+    -- merge fill steps per crate + bundle
+    local merged, order = {}, {}
+    for _, f in ipairs(fills) do
+      local k = f.crate .. ":" .. f.bundle
+      if not merged[k] then merged[k] = { type = "fill", crate = f.crate, bundle = f.bundle, qty = 0 }; order[#order + 1] = k end
+      merged[k].qty = merged[k].qty + f.qty
+    end
+    for _, k in ipairs(order) do S(merged[k]) end
+    S({ type = "note", text = "Go to the Three Corners camp, Redridge (10.5, 72.7). Press." })
+    S({ type = "turnin", qty = nFill + sealed, accept = true, match = "crate", where = ("Marcy Baker (9.6, 70.9): hand in the %d filled crates. Talk to her, then press once per dialog step."):format(nFill + sealed) })
+    S({ type = "note", text = "Done: all crates handed in. Check the Favor count." })
+    if Running() then Log("finish crates replaces " .. tostring(DB.genPlan and DB.genPlan.id)) end
+    local id = "fav-" .. date("%m%d-%H%M%S")
+    DB.genPlan = { id = id, title = "Finish crates", steps = steps, active = true, made = time() }
+    Log(("finish crates %s: fill %d, sealed %d, buy %d"):format(id, nFill, sealed, cost))
+    P(("Work plan replaced: fill %d crate(s), hand in %d. Press the Plan key."):format(nFill, nFill + sealed))
+    if ns.ShowWin then ns.ShowWin("plan", true) end
+    ns.Refresh()
+  end
+
   function ns.MakeFavorProject(target)
     target = tonumber(target)
     if not target or target <= 0 then P("/fp favor <total Favor you need>, e.g. /fp favor 240"); return end
@@ -9694,6 +9767,15 @@ do
   local planBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
   planBtn:SetSize(90, 22); planBtn:SetPoint("TOPRIGHT", -14, y1 + 1); planBtn:SetText("Plan")
   planBtn:SetScript("OnClick", function() FV.Plan() end)
+  local finBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+  finBtn:SetSize(130, 22); finBtn:SetPoint("RIGHT", planBtn, "LEFT", -6, 0); finBtn:SetText("Finish my crates")
+  finBtn:SetScript("OnClick", function() ns.FavorFinishProject() end)
+  finBtn:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP"); GameTooltip:AddLine("Finish my crates")
+    GameTooltip:AddLine("Replaces the Work plan: fill every Waylaid Crate in your bags (your own fills first, the cheapest fill bought for the rest), then hand in every filled crate at Marcy Baker.", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  finBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
   local status = Txt("", 12, -54, "GameFontHighlightSmall", 610)
   Line(-70)
 
@@ -9822,6 +9904,7 @@ SlashCmdList.FOREVERPLAN = function(msg)
   elseif msg == "sweep" then ns.Press("sweep")
   elseif msg == "rep" then ns.Press("rep")
   elseif msg == "favor" or msg == "favour" then ns.ShowWin("favplan", true)
+  elseif msg == "crates" or msg == "finish" then ns.FavorFinishProject()
   elseif (verb == "favor" or verb == "favour") and tonumber((arg or ""):match("^(%S+)")) then
     local a1, a2 = arg:match("^(%S+)%s*(%S*)")
     ns.MakeFavorProject(tonumber(a1), tonumber(a2))

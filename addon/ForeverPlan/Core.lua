@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.43.3"
+local VERSION = "0.43.4"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -9069,9 +9069,9 @@ do
   -- top bar, right of the title (the bottom row is full)
   local mk = CreateFrame("Button", nil, f, "UIPanelButtonTemplate"); mk:SetSize(100, 18); mk:SetPoint("TOPRIGHT", -30, -3); mk:SetText("Make project")
   local l3 = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); l3:SetPoint("RIGHT", mk, "LEFT", -8, 0); l3:SetText("%")
-  local moveBox = Box(24, tostring(DB.favorMove or 5), 2); moveBox:SetPoint("RIGHT", l3, "LEFT", -2, 0)
+  local moveBox = Box(24, "5", 2); moveBox:SetPoint("RIGHT", l3, "LEFT", -2, 0)
   local l2 = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); l2:SetPoint("RIGHT", moveBox, "LEFT", -6, 0); l2:SetText("Favor, max +")
-  local needBox = Box(40, tostring(DB.favorTarget or 240), 4); needBox:SetPoint("RIGHT", l2, "LEFT", -4, 0)
+  local needBox = Box(40, "240", 4); needBox:SetPoint("RIGHT", l2, "LEFT", -4, 0)
   local l1 = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); l1:SetPoint("RIGHT", needBox, "LEFT", -6, 0); l1:SetText("Need")
   mk:SetScript("OnClick", function()
     needBox:ClearFocus(); moveBox:ClearFocus()
@@ -9084,6 +9084,11 @@ do
     GameTooltip:Show()
   end)
   mk:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  -- saved values load after this file runs (DB is nil here): fill the boxes when the window opens
+  f:HookScript("OnShow", function()
+    if DB and DB.favorTarget and not needBox:HasFocus() then needBox:SetText(tostring(DB.favorTarget)) end
+    if DB and DB.favorMove and not moveBox:HasFocus() then moveBox:SetText(tostring(DB.favorMove)) end
+  end)
 
   local function Row(i)
     local r = w.rows[i]

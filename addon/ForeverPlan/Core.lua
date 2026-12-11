@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.43.1"
+local VERSION = "0.43.2"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -2452,7 +2452,7 @@ local function CampAction(st)
   end
   -- 2. receipt vendor open: buy what the empty crates need
   if ns.merchantOpen and GetMerchantNumItems then
-    local want = math.min(s.empties - s.receipts, math.floor(s.favor / 15))
+    local want = (s.repLeft == 0) and 0 or math.min(s.empties - s.receipts, math.floor(s.favor / 15))
     for i = 1, GetMerchantNumItems() do
       if GetMerchantItemID(i) == RECEIPT_ID then
         if want > 0 then
@@ -2463,7 +2463,7 @@ local function CampAction(st)
     end
   end
   -- 3. a receipt is on the cursor: put it on an empty crate
-  if (SpellIsTargeting and SpellIsTargeting() and ns.targetFor == "receipt") or (not (SpellIsTargeting and SpellIsTargeting()) and s.receipts > 0 and s.empties > 0 and not DB.receiptStop) then
+  if (SpellIsTargeting and SpellIsTargeting() and ns.targetFor == "receipt") or (not (SpellIsTargeting and SpellIsTargeting()) and s.receipts > 0 and s.empties > 0 and not DB.receiptStop and s.repLeft ~= 0) then
     st.rc = st.rc or {}
     local ids = {}
     for _, id in ipairs(EmptyIds()) do if ItemCount(id) > 0 then ids[#ids + 1] = id end end
@@ -2508,7 +2508,7 @@ local function CampAction(st)
   if sealedN > 0 or s.containers > 0 then
     return talkTo("Marcy Baker", ("Hand in %d filled crates and %d receipt crates at Marcy Baker (9.6, 70.9)."):format(sealedN, s.containers))
   end
-  if s.empties > s.receipts and s.favor >= 15 then
+  if s.empties > s.receipts and s.favor >= 15 and s.repLeft ~= 0 then
     return talkTo("Dianne Softstep", ("Buy %d receipts at Dianne Softstep (9.1, 76.5)."):format(math.min(s.empties - s.receipts, math.floor(s.favor / 15))))
   end
   -- 6. where to go next
@@ -8837,7 +8837,12 @@ do
   end
 
   local function FavorDecide(st)
-    if Policy().receipts and Policy().receipts.on then return RepRunDecide(st) end
+    -- 0.43.2: receipts only while the reputation target is still open; at the target the AH side buys Favor
+    -- crates (this window) and away from the AH the Rep key still fills and hands in at the camp
+    if Policy().receipts and Policy().receipts.on then
+      local rs = RepState()
+      if not (ns.ahOpen and rs.repLeft == 0) then return RepRunDecide(st) end
+    end
     local fp = FP()
     local have = CurrencyByName("Merchant's Favor") or 0
     local held, hn = CratesHeld(), 0

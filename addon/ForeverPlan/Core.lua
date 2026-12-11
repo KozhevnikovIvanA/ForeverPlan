@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.43.5"
+local VERSION = "0.43.6"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -2717,49 +2717,20 @@ end
 -- (every next crate and every next fill unit at its real listed price, so a deep cheap stack beats a thin cheaper one
 -- and the mix moves to the next crate type when the first one's cheap listings run out), then a Work-plan project:
 -- buy, mailbox, fill, hand in at Marcy Baker. Fills you already own are used first (counted at no cost).
--- Increments: no item is bought above its cheapest listing + `move`% (default 5%). What the book doesn't hold
--- under that ceiling now is planned at the ceiling and bought later: the buy step takes what is listed at or under
--- the ceiling, then HOLDs; Re-search on a later visit (or Skip) when sellers have refilled.
+-- (0.43.6: no price cap and no batching: the plan is the cheapest mix for exactly the Favor asked for.)
 do
   -- returns plan or nil, why. plan = { list, need, favor, net, up, per, last, have, pend }
-  function ns.FavorPlan(target, move)
-    move = (move or DB.favorMove or 5) / 100
+  -- The cheapest way to N Favor at today's prices: every next crate and every next fill unit at the real listing it
+  -- would take (whole order books, no price cap, no batching). Fills you own are used first at no cost.
+  function ns.FavorPlan(target)
     nameIndex = nil
     local have, pend = CurrencyByName("Merchant's Favor") or 0, PendingFavor()
     local need = (target or 0) - have - pend
-    if need <= 0 then return nil, ("You have %d Favor and %d coming from crates in bags/mail: %d covered."):format(have, pend, target or 0) end
-    local capF = ((Policy().receipts or {}).capPerFavor) or 300
-    local budget = math.floor(GetMoney() * 0.6)
+    if need <= 0 then return nil, ("You have %d Favor and %d coming from crates in bags/mail: %d is covered."):format(have, pend, target or 0) end
     local rowsC, used, ownUsed = {}, {}, {}
-    local depth, ceilP, openC = {}, {}, {}
-    -- phase 1: the order book cut at floor * (1 + move) (what can be bought now without moving the price);
-    -- phase 2, only if that runs out: plus an open-ended "later" row at the ceiling (bought on later visits)
-    local phase = 1
-    local function cut(id)
-      if not rowsC[id] then
-        local r, t, n = ScanRows(id), {}, 0
-        if r[1] then
-          local c = r[1][1] * (1 + move)
-          for _, x in ipairs(r) do if x[1] <= c then t[#t + 1] = x; n = n + x[2] end end
-          depth[id], ceilP[id] = n, c
-        end
-        rowsC[id] = t
-      end
-      return rowsC[id]
-    end
-    local function rows(id)
-      local t = cut(id)
-      if phase == 1 or not ceilP[id] then return t end
-      if not openC[id] then
-        local o = {}
-        for k, x in ipairs(t) do o[k] = x end
-        o[#o + 1] = { ceilP[id], 1e9 }
-        openC[id] = o
-      end
-      return openC[id]
-    end
+    local function rows(id) rowsC[id] = rowsC[id] or ScanRows(id); return rowsC[id] end
     local plan, favor, net, up, last, why = {}, 0, 0, 0, 0, nil
-    local groups = {}   -- one per crate type + fill: what the planner window shows
+    local groups = {}
     local function add(id, n, price, kind, note)
       local p = plan[id] or { id = id, qty = 0, max = 0, kind = kind, cost = 0 }
       plan[id] = p
@@ -2770,7 +2741,7 @@ do
     while favor < need do
       local best
       for _, x in ipairs(FillDefs()) do
-        local cc = TakeCost(rows(x.id), used[x.id] or 0, 1)
+        local cc, clast = TakeCost(rows(x.id), used[x.id] or 0, 1)
         if cc then
           for _, bd in ipairs(x.def.bundles) do
             local bid = IdByName(bd[1])
@@ -2788,12 +2759,7 @@ do
           end
         end
       end
-      if not best and phase == 1 then phase = 2
-      elseif not best then why = "no more crates with a listed fill"; break end
-      if not best then -- phase just switched: look again with the "later" rows
-      else
-      if best.per > capF then why = ("the next Favor would cost %s each (cap %s)"):format(money(best.per), money(capF)); break end
-      if up + best.cc + best.bc > budget then why = ("60%% of your gold (%s) reached"):format(money(budget)); break end
+      if not best then why = "the AH has no more crates with a fill listed"; break end
       add(best.x.id, 1, best.cc, "crate", best.bname)
       local n = best.bq - best.fromOwn
       if n > 0 then add(best.bid, n, best.blast, "fill") end
@@ -2806,40 +2772,37 @@ do
       end
       g.n, g.cc, g.bc, g.own, g.net = g.n + 1, g.cc + best.cc, g.bc + best.bc, g.own + best.fromOwn, g.net + best.cost
       favor, net, up, last = favor + best.x.def.favor, net + best.cost, up + best.cc + best.bc, best.per
-      end
     end
     if favor == 0 then return nil, "Nothing to buy: " .. tostring(why) end
     local list = {}
-    local later = 0
     for _, p in pairs(plan) do
       list[#list + 1] = p
-      p.ceil = math.floor((ceilP[p.id] or p.max) + 0.5)
-      p.now = math.min(p.qty, depth[p.id] or 0)
-      p.later = p.qty - p.now
-      if p.later > 0 then later = later + 1 end
+      p.ceil = math.ceil(p.max * 1.02) + 1   -- the dearest listing the plan takes, +2% for small moves before you buy
     end
     table.sort(list, function(a, b) if a.kind ~= b.kind then return a.kind == "crate" end return a.cost > b.cost end)
     local glist = {}
     for _, g in pairs(groups) do
       g.favor = g.n * g.def.favor
       local pc, pf = plan[g.cid], plan[g.bid]
-      g.cceil, g.fceil = pc and pc.ceil, pf and pf.ceil
-      g.later = (pc and pc.later > 0) or (pf and pf.later > 0) or false
+      g.cmax, g.fmax = pc and pc.max, pf and pf.max
+      g.cavg = g.cc / g.n
+      local fu = g.n * g.bq - g.own
+      g.favg = fu > 0 and g.bc / fu or nil
       glist[#glist + 1] = g
     end
     table.sort(glist, function(a, b) return a.favor > b.favor end)
-    return { groups = glist, made = time(), list = list, laterLines = later, move = move, need = need, favor = favor, net = net, up = up, per = net / favor, last = last, have = have, pend = pend, target = target, why = why }
+    return { groups = glist, made = time(), list = list, need = need, favor = favor, net = net, up = up, per = net / favor,
+             last = last, have = have, pend = pend, target = target, why = why, gold = GetMoney() }
   end
 
   function ns.FavorPlanText(pl)
     local parts = {}
     for _, p in ipairs(pl.list) do
-      parts[#parts + 1] = ("%d %s <= %s%s"):format(p.qty, (ItemName(p.id):gsub("^Waylaid Crate: ", "")), money(p.ceil),
-        p.later > 0 and (" (%d now, %d later)"):format(p.now, p.later) or "")
+      parts[#parts + 1] = ("%d %s <= %s"):format(p.qty, (ItemName(p.id):gsub("^Waylaid Crate: ", "")), money(p.ceil))
     end
-    return ("Max %d%% over each cheapest listing. Need %d (have %d, %d coming). Plan: +%d Favor for ~%s up front, ~%s net after the silver back = %s per Favor (last crate %s).\nBuy: %s.%s"):format(
-      math.floor(pl.move * 100 + 0.5), pl.need, pl.have, pl.pend, pl.favor, money(pl.up), money(pl.net), money(math.floor(pl.per)), money(math.floor(pl.last)),
-      table.concat(parts, ", ") .. (pl.laterLines > 0 and "\n|cffffaa00Not all listed under the ceiling now: the buy steps take what is there, then HOLD. Re-search on a later visit to buy the rest.|r" or ""), pl.favor < pl.need and ("\n|cffffaa00Short by %d: %s.|r"):format(pl.need - pl.favor, tostring(pl.why)) or "")
+    return ("Need %d (have %d, %d coming). Plan: +%d Favor for %s up front, %s net after the silver back = %s per Favor.\nBuy: %s.%s"):format(
+      pl.need, pl.have, pl.pend, pl.favor, money(pl.up), money(pl.net), money(math.floor(pl.per)),
+      table.concat(parts, ", "), pl.favor < pl.need and ("\n|cffffaa00Short by %d: %s.|r"):format(pl.need - pl.favor, tostring(pl.why)) or "")
   end
 
   local function Running()
@@ -2884,24 +2847,23 @@ do
     ns.Refresh()
     return true
   end
-  local function Build(target, move)
-    local pl, why = ns.FavorPlan(target, move)
+  local function Build(target)
+    local pl, why = ns.FavorPlan(target)
     if not pl then P("favor project: " .. tostring(why)); return end
     return ns.FavorStart(pl)
   end
 
   -- /fp favor <N>: live prices first when the AH is open (about 20 searches), then the project
-  function ns.MakeFavorProject(target, move)
-    target, move = tonumber(target), tonumber(move)
-    if move then DB.favorMove = move end
-    if not target or target <= 0 then P("/fp favor <total Favor you need> [max % over cheapest, default 5], e.g. /fp favor 240"); return end
+  function ns.MakeFavorProject(target)
+    target = tonumber(target)
+    if not target or target <= 0 then P("/fp favor <total Favor you need>, e.g. /fp favor 240"); return end
     if Running() then P("favor project: a project is still running in the Work tab; finish it (or /fp reset) first"); return end
     if ns.ahOpen and ns.RepCheckPrices then
       P(("favor project: checking live prices for %d Favor..."):format(target))
-      ns.RepCheckPrices(function() Build(target, move) end)
+      ns.RepCheckPrices(function() Build(target) end)
     else
       P("favor project: AH closed, planning from the last scan; the buy steps re-check prices at the AH")
-      Build(target, move)
+      Build(target)
     end
   end
 end
@@ -9685,8 +9647,8 @@ function ns.ApplyLayout(undo, which)
 end
 
 ---------------------------------------------------------------- Favor planner window (0.43.5)
--- Type how much Favor you need and how far above the cheapest listing you'll pay; Plan checks live prices and
--- shows the cheapest crate + fill mix (each order book walked unit by unit); Start makes the Work-plan project.
+-- Type how much Favor you need; Plan checks live prices and shows the cheapest crate + fill mix for exactly that
+-- amount (each order book walked unit by unit, whole batch priced); Start makes the Work-plan project. (0.43.6)
 do
   table.insert(ORDER, "favplan")
   WIN_NAME.favplan = "Favor planner"
@@ -9726,9 +9688,7 @@ do
   local y1 = -28
   Txt("Favor needed", 12, y1 - 3, "GameFontNormal")
   local needBox = Box(112, y1, 46, 4); needBox:SetText("240")
-  Txt("Pay at most", 176, y1 - 3, "GameFontNormal")
-  local moveBox = Box(266, y1, 26, 2); moveBox:SetText("5")
-  Txt("% over the cheapest listing", 296, y1 - 3, "GameFontNormal")
+  Txt("(total you want to have; what you hold and crates in bags count)", 168, y1 - 3, "GameFontDisableSmall")
   local planBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
   planBtn:SetSize(90, 22); planBtn:SetPoint("TOPRIGHT", -14, y1 + 1); planBtn:SetText("Plan")
   planBtn:SetScript("OnClick", function() FV.Plan() end)
@@ -9741,10 +9701,9 @@ do
     { k = "fill", x = 166, w = 150, h = "Fill with" },
     { k = "n", x = 318, w = 44, j = "RIGHT", h = "Crates" },
     { k = "fav", x = 366, w = 44, j = "RIGHT", h = "Favor" },
-    { k = "cmax", x = 414, w = 60, j = "RIGHT", h = "Crate max" },
-    { k = "fmax", x = 478, w = 60, j = "RIGHT", h = "Fill max" },
-    { k = "net", x = 542, w = 56, j = "RIGHT", h = "Net" },
-    { k = "when", x = 602, w = 30, j = "RIGHT", h = "" },
+    { k = "cmax", x = 414, w = 66, j = "RIGHT", h = "Crate avg" },
+    { k = "fmax", x = 484, w = 66, j = "RIGHT", h = "Fill unit avg" },
+    { k = "net", x = 554, w = 70, j = "RIGHT", h = "Net" },
   }
   for _, c in ipairs(COLS) do Txt(c.h, c.x, -76, "GameFontDisableSmall", c.w, c.j) end
   local NR = 10
@@ -9760,21 +9719,18 @@ do
   local note2 = Txt("", 12, -290, "GameFontHighlightSmall", 610)
   w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 12, -306); w.body:SetPoint("RIGHT", -10, 0); w.body:SetHeight(16)
 
-  local function Inputs()
-    local t, m = tonumber(needBox:GetText()), tonumber(moveBox:GetText())
-    return t, m
-  end
+  local function Inputs() return tonumber(needBox:GetText()) end
   local function Compute()
-    local t, m = Inputs()
-    local pl, why = ns.FavorPlan(t, m)
+    local t = Inputs()
+    local pl, why = ns.FavorPlan(t)
     FV.plan, FV.err, FV.live = pl, why, ns.ahOpen and true or false
     ns.Refresh()
   end
   function FV.Plan()
-    needBox:ClearFocus(); moveBox:ClearFocus()
-    local t, m = Inputs()
+    needBox:ClearFocus()
+    local t = Inputs()
     if not t or t <= 0 then FV.plan, FV.err = nil, "Type how much Favor you need."; ns.Refresh(); return end
-    if DB then DB.favorTarget, DB.favorMove = t, m or 5 end
+    if DB then DB.favorTarget = t end
     if FV.busy then return end
     if ns.ahOpen and ns.RepCheckPrices and not ns.pc then
       FV.busy = true
@@ -9797,8 +9753,8 @@ do
         r.crate:SetText(Short(g.cid))
         r.fill:SetText(("%d %s%s"):format(g.bq, g.bname, g.own > 0 and (" |cff66ff66(%d yours)|r"):format(g.own) or ""))
         r.n:SetText(g.n); r.fav:SetText(g.favor)
-        r.cmax:SetText(g.cceil and money(g.cceil) or "-"); r.fmax:SetText(g.fceil and money(g.fceil) or "own")
-        r.net:SetText(money(g.net)); r.when:SetText(g.later and "|cffffaa00later|r" or "|cff66ff66now|r")
+        r.cmax:SetText(money(math.floor(g.cavg))); r.fmax:SetText(g.favg and money(math.floor(g.favg)) or "yours")
+        r.net:SetText(money(g.net))
       else
         for _, c in ipairs(COLS) do r[c.k]:SetText("") end
       end
@@ -9809,14 +9765,14 @@ do
     elseif pl then
       total:SetText(("+%d Favor for |cffffffff%s|r net  (|cffffffff%s|r per Favor),  %s up front"):format(pl.favor, money(pl.net), money(math.floor(pl.per)), money(pl.up)))
       local age = math.floor((time() - (pl.made or time())) / 60)
-      note1:SetText(("Never more than %d%% over each item's cheapest listing. Prices: %s, %d min ago. Net = after the silver each crate pays back."):format(
-        math.floor(pl.move * 100 + 0.5), FV.live and "live search" or "last full scan", age))
+      note1:SetText(("Whole batch priced listing by listing (the cheapest mix for exactly this amount). Prices: %s, %d min ago. Net = after the silver each crate pays back."):format(
+        FV.live and "live search" or "last full scan", age))
       if pl.favor < pl.need then
         note2:SetText(("|cffff5555Short by %d Favor: %s.|r"):format(pl.need - pl.favor, tostring(pl.why)))
-      elseif pl.laterLines > 0 then
-        note2:SetText("|cffffaa00'later' rows: not enough listed under the max right now. The project buys what is there, then waits: Re-search on a later visit.|r")
+      elseif pl.up > (pl.gold or 0) then
+        note2:SetText(("|cffff5555Up front %s is more than your gold (%s).|r"):format(money(pl.up), money(pl.gold or 0)))
       else
-        note2:SetText("|cff66ff66Everything is listed under the max right now.|r")
+        note2:SetText("Each buy step pays up to the dearest listing this plan takes +2%." .. (pl.favor > pl.need and (" %d Favor over: crates come in 5-30."):format(pl.favor - pl.need) or ""))
       end
     else
       for i = 1, NR do for _, c in ipairs(COLS) do rows[i][c.k]:SetText("") end end
@@ -9842,7 +9798,6 @@ do
   end
   f:HookScript("OnShow", function()
     if DB and DB.favorTarget and not needBox:HasFocus() then needBox:SetText(tostring(DB.favorTarget)) end
-    if DB and DB.favorMove and not moveBox:HasFocus() then moveBox:SetText(tostring(DB.favorMove)) end
     pcall(FV.Fill)
   end)
 end

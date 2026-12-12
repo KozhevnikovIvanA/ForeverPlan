@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.45.0"
+local VERSION = "0.45.1"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6433,6 +6433,46 @@ function ForeverPlan_RepostNext() ns.Press("repost") end
 -- cheapest other price (matching it: the newest listing at a price sells first) unless that is below your floor.
 -- Default item: Flask of Distilled Wisdom. /fp trade [item id] | floor 23g | lot 1 | every 2 | sound on/off
 do
+  -- 0.45.1: who posts bait. Commodity price lists name the sellers on each price level (owners). Names are kept
+  -- in your SavedVariables only (DB.baitLog); /fp baits shows the latest and who does it most.
+  function ns.Who(r)
+    local me, out, n = UnitName("player"), {}, 0
+    for _, nm in ipairs((r and r.owners) or {}) do
+      if nm ~= "player" and nm ~= me and nm ~= "" then n = n + 1; if #out < 2 then out[#out + 1] = nm end end
+    end
+    local extra = math.max(n, (r and r.nOwn or 0) - ((r and (r.own or 0) > 0) and 1 or 0)) - #out
+    if #out == 0 then return nil end
+    return table.concat(out, ", ") .. (extra > 0 and (" +" .. extra) or "")
+  end
+  local seenBait = {}
+  function ns.LogBait(id, unit, q, who)
+    if not (DB and id and unit) then return end
+    local key = id .. "|" .. unit .. "|" .. tostring(who)
+    if seenBait[key] and time() - seenBait[key] < 1800 then return end
+    seenBait[key] = time()
+    DB.baitLog = DB.baitLog or {}
+    table.insert(DB.baitLog, { t = time(), id = id, p = math.floor(unit), q = q or 0, who = who or "?" })
+    while #DB.baitLog > 2000 do table.remove(DB.baitLog, 1) end
+  end
+  function ns.BaitReport()
+    local L = DB.baitLog or {}
+    if #L == 0 then P("baits: none recorded yet") return end
+    P(("baits: last %d of %d"):format(math.min(15, #L), #L))
+    for i = #L, math.max(1, #L - 14), -1 do
+      local b = L[i]
+      P(("  %s  %s  %d @ %s  by %s"):format(date("%d %b %H:%M", b.t), ItemName(b.id), b.q, money(b.p), b.who))
+    end
+    local cnt, now = {}, time()
+    for _, b in ipairs(L) do
+      if now - b.t <= 86400 then for nm in tostring(b.who):gmatch("[^,]+") do nm = nm:gsub("^%s+", ""):gsub("%s*%+%d+$", ""); cnt[nm] = (cnt[nm] or 0) + 1 end end
+    end
+    local arr = {}
+    for nm, k in pairs(cnt) do arr[#arr + 1] = { nm, k } end
+    table.sort(arr, function(a, b) return a[2] > b[2] end)
+    local top = {}
+    for i = 1, math.min(5, #arr) do top[#top + 1] = ("%s %d"):format(arr[i][1], arr[i][2]) end
+    if #top > 0 then P("baits in the last 24h by seller: " .. table.concat(top, ", ")) end
+  end
   local TR = { last = {} }
   ns.TR = TR
   function TR.Cfg()
@@ -6488,6 +6528,9 @@ do
       if o > 0 and r.unit then
         if e.band and r.unit < e.band then
           e.baitQ = e.baitQ + o; e.bait = e.bait or r.unit
+          local who = ns.Who(r)
+          if who and not e.baitWho then e.baitWho = who end
+          ns.LogBait(id, r.unit, o, who)
         elseif not e.target then e.target = r.unit end
       end
     end
@@ -6535,7 +6578,7 @@ do
     end
     L[#L + 1] = status
     if e.bait then
-      L[#L + 1] = ("|cffff9933Bait? %d unit(s) from %s, more than %g%% below your %s: not matching.|r"):format(e.baitQ, money(e.bait), c.drop, money(e.ref))
+      L[#L + 1] = ("|cffff9933Bait? %d unit(s) from %s%s, more than %g%% below your %s: not matching.|r"):format(e.baitQ, money(e.bait), e.baitWho and (" by " .. e.baitWho) or "", c.drop, money(e.ref))
     end
     local text = table.concat(L, "\n")
     if e.top then return { label = "Re-search (on top)", text = text, run = function() DoSearch(id) end } end
@@ -8894,7 +8937,11 @@ do
       local note = ""
       if own > 0 then note = ("|cff66ccffyours: %d|r"):format(own)
       elseif cheap then note = "|cff33ff33buyable|r"
-      elseif first and r.unit < first and others <= 2 then note = "|cffff9900bait?|r" end
+      elseif first and r.unit < first and others <= 2 then
+        local who = ns.Who and ns.Who(r)
+        note = "|cffff9900bait?|r" .. (who and (" |cffffcc66" .. who .. "|r") or "")
+        if ns.LogBait then ns.LogBait(h.id, r.unit, others, who) end
+      end
       L.n:SetText(note)
     end
     for i = shown + 1, NL do lad[i].p:SetText(""); lad[i].q:SetText(""); lad[i].c:SetText(""); lad[i].n:SetText("") end
@@ -10531,6 +10578,7 @@ SlashCmdList.FOREVERPLAN = function(msg)
   elseif verb == "snipe" then ns.SN.Command(arg)
   elseif verb == "watch" then ns.WT.Command(arg)
   elseif verb == "fish" then ns.FI.Command(arg)
+  elseif verb == "baits" or verb == "bait" then ns.BaitReport()
   elseif msg == "replog" then ns.RepLogPrint()
   elseif msg:match("^rep %d+$") then
     local n = tonumber(msg:match("%d+"))

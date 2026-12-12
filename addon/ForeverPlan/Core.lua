@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.44.2"
+local VERSION = "0.44.3"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6401,6 +6401,7 @@ do
     DB.trade = DB.trade or {}
     local c = DB.trade
     c.id = c.id or 13511; c.every = c.every or 2; c.lot = c.lot or 1; c.floors = c.floors or { [13511] = 230000 }
+    c.drop = c.drop or 5   -- 0.44.3: never post more than this % below your own previous listing (bait guard)
     if c.sound == nil then c.sound = true end
     if c.auto == nil then c.auto = true end
     return c
@@ -6424,6 +6425,24 @@ do
     e.ahead = 0
     if e.myPos then for i = 1, e.myPos - 1 do e.ahead = e.ahead + (s.rows[i].qty or 0) end end
     e.under = e.other and e.myBest and e.other < e.myBest
+    -- bait guard (0.44.3): the reference is your cheapest listing, else your last post of this item; others more
+    -- than `drop`% below it are treated as bait and not matched. target = cheapest other level inside the band.
+    local ref = e.myBest
+    if not ref and DB.posts then
+      for i = #DB.posts, math.max(1, #DB.posts - 300), -1 do local x = DB.posts[i]; if x.id == id and x.p and x.p > 0 then ref = x.p break end end
+    end
+    e.ref = ref
+    local drop = (TR.Cfg().drop or 5) / 100
+    e.band = ref and math.floor(ref * (1 - drop)) or nil
+    e.bait, e.baitQ = nil, 0
+    for _, r in ipairs(s.rows) do
+      local o = Others(r)
+      if o > 0 and r.unit then
+        if e.band and r.unit < e.band then
+          e.baitQ = e.baitQ + o; e.bait = e.bait or r.unit
+        elseif not e.target then e.target = r.unit end
+      end
+    end
     return e
   end
   function TR.Decide()
@@ -6431,7 +6450,7 @@ do
     local id = c.id
     local nm = ItemName(id)
     local fl = TR.Floor(id)
-    local head = ("|cffffd100%s|r  floor %s  lot %d  refresh %gs%s"):format(nm, fl and money(fl) or "none", c.lot, c.every, c.auto and "" or " (auto off)")
+    local head = ("|cffffd100%s|r%s"):format(nm, c.auto and "" or "  (auto-refresh off)")
     if not ns.ahOpen then return { label = "(AH closed)", text = head .. "\nOpen the auction house." } end
     local pc = ns.postConfirm
     if pc then
@@ -6452,20 +6471,28 @@ do
     L[#L + 1] = ("Cheapest other: %s (%d units)   You: %s%s   Listed: %d   In bags: %d   (%.0fs ago)"):format(
       e.other and money(e.other) or "none", e.otherQ, e.myBest and money(e.myBest) or "nothing listed",
       e.myBest and (" x%d, %d units ahead of you"):format(e.mine, e.ahead) or "", e.total, inBags, e.age)
-    -- what to post at: match the cheapest other listing
-    local target = e.other
+    -- what to post at: match the cheapest other listing inside the bait band
+    local target = e.target
     local status
     if e.myBest and not e.under then
       status = ("|cff66ff66On top|r at %s."):format(money(e.myBest))
     elseif e.under then
-      status = ("|cffff5555Undercut|r: %s is %s below you."):format(money(e.other), money(e.myBest - e.other))
+      status = ("|cffff5555UNDERCUT|r: %s is %s below you."):format(money(e.other), money(e.myBest - e.other))
     else
       status = "|cffffaa00You have nothing listed.|r"
     end
     L[#L + 1] = status
+    if e.bait then
+      L[#L + 1] = ("|cffff9933Bait? %d unit(s) from %s, more than %g%% below your %s: not matching.|r"):format(e.baitQ, money(e.bait), c.drop, money(e.ref))
+    end
     local text = table.concat(L, "\n")
-    if not target then return { label = "Re-search", text = text .. "\nNobody else is selling.", run = function() DoSearch(id) end } end
     if e.myBest and not e.under then return { label = "Re-search (on top)", text = text, run = function() DoSearch(id) end } end
+    if not target then
+      return { label = e.bait and "Hold (bait below you)" or "Re-search", text = text .. (e.bait and "" or "\nNobody else is selling."), run = function() DoSearch(id) end }
+    end
+    if e.myBest and target >= e.myBest then
+      return { label = "Hold (bait only)", text = text .. "\nThe only cheaper listings look like bait.", run = function() DoSearch(id) end }
+    end
     if fl and target < fl then
       return { label = ("Hold: %s is below floor"):format(money(target)), text = text .. ("\nFloor %s: not posting below it."):format(money(fl)), run = function() DoSearch(id) end }
     end
@@ -6484,10 +6511,37 @@ do
   DEFAULT_POS.trade = { "CENTER", "CENTER", 360, -140 }
   BINDING_NAME_FOREVERPLAN_TRADE = "Trader: post on top / re-search"
   local w = MakeWin("trade", function(st) return TR.Decide(st) end, "ForeverPlanTradeButton")
-  w.f:SetSize(470, 170)
+  w.f:SetSize(500, 190)
   if w.f.SetBackdropColor then w.f:SetBackdropColor(0.03, 0.08, 0.04, 0.92) end
   w.skipBtn:Hide()
+  w.doBtn:SetSize(300, 24)
   TR.w = w
+  -- settings row (0.44.3): Refresh s | Floor g | Lot | Max drop %
+  local fset = w.f
+  local function Lbl(t, x) local l = fset:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); l:SetPoint("TOPLEFT", x, -26); l:SetText(t); return l end
+  local function Box(x, wd, get, set)
+    local e = CreateFrame("EditBox", nil, fset, "InputBoxTemplate")
+    e:SetSize(wd, 18); e:SetPoint("TOPLEFT", x, -22); e:SetAutoFocus(false)
+    local function apply(self) local v = tonumber(self:GetText()); if v then set(v) end; self:SetText(get()); self:ClearFocus(); ns.Refresh() end
+    e:SetScript("OnEnterPressed", apply)
+    e:SetScript("OnEditFocusLost", function(self) local v = tonumber(self:GetText()); if v then set(v) end; self:SetText(get()) end)
+    e:SetScript("OnEscapePressed", function(self) self:SetText(get()); self:ClearFocus() end)
+    e:SetScript("OnShow", function(self) if DB then self:SetText(get()) end end)
+    return e
+  end
+  local function G(c) local f2 = TR.Floor(c.id); return f2 and string.format("%.2f", f2 / 10000) or "" end
+  Lbl("Refresh s", 10);  Box(66, 34, function() return tostring(TR.Cfg().every) end, function(v) TR.Cfg().every = math.max(0.5, v) end)
+  Lbl("Floor g", 112);   Box(158, 46, function() return G(TR.Cfg()) end, function(v) local c = TR.Cfg(); c.floors[c.id] = v > 0 and math.floor(v * 10000) or nil end)
+  Lbl("Lot", 214);       Box(236, 28, function() return tostring(TR.Cfg().lot) end, function(v) TR.Cfg().lot = math.max(1, math.floor(v)) end)
+  Lbl("Max drop %", 274); Box(336, 28, function() return tostring(TR.Cfg().drop) end, function(v) TR.Cfg().drop = math.max(0, v) end)
+  local au = CreateFrame("CheckButton", nil, fset, "UICheckButtonTemplate"); au:SetSize(20, 20); au:SetPoint("TOPLEFT", 372, -21)
+  local aul = fset:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); aul:SetPoint("LEFT", au, "RIGHT", 0, 0); aul:SetText("auto")
+  au:SetScript("OnClick", function(self) TR.Cfg().auto = self:GetChecked() and true or false; ns.Refresh() end)
+  local sd = CreateFrame("CheckButton", nil, fset, "UICheckButtonTemplate"); sd:SetSize(20, 20); sd:SetPoint("TOPLEFT", 420, -21)
+  local sdl = fset:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); sdl:SetPoint("LEFT", sd, "RIGHT", 0, 0); sdl:SetText("sound")
+  sd:SetScript("OnClick", function(self) TR.Cfg().sound = self:GetChecked() and true or false end)
+  fset:HookScript("OnShow", function() if DB then au:SetChecked(TR.Cfg().auto); sd:SetChecked(TR.Cfg().sound) end end)
+  w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 8, -46); w.body:SetPoint("BOTTOMRIGHT", -8, 36)
   -- auto-refresh + undercut alert
   local lastSearch, lastAlert = 0, nil
   C_Timer.NewTicker(0.25, function()
@@ -6496,10 +6550,20 @@ do
     if ns.pc or ns.quote or ns.quotePending or ns.pendingBuy or ns.scanning or ns.postConfirm then return end
     if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
     local e = TR.Eval(c.id)
-    if e and e.under and c.sound then
+    if e and e.under then
       local key = tostring(e.other) .. ":" .. tostring(e.myBest)
-      if key ~= lastAlert then lastAlert = key; PlaySound(8959); Log(("trade: undercut %d by %d (mine %d)"):format(c.id, e.other, e.myBest)) end
+      if key ~= lastAlert then
+        lastAlert = key
+        if c.sound then PlaySound(8959) end
+        Log(("trade: undercut %d by %d (mine %d)%s"):format(c.id, e.other, e.myBest, e.bait and " bait?" or ""))
+      end
     elseif e and not e.under then lastAlert = nil end
+    -- the window turns red while you're undercut (by a real listing), green while on top
+    if w.f.SetBackdropColor then
+      if e and e.under and e.target and e.target < (e.myBest or 0) then w.f:SetBackdropColor(0.35, 0.04, 0.04, 0.95)
+      elseif e and e.myBest and not e.under then w.f:SetBackdropColor(0.03, 0.12, 0.05, 0.92)
+      else w.f:SetBackdropColor(0.06, 0.06, 0.06, 0.92) end
+    end
     if c.auto and GetTime() - lastSearch >= c.every and not (ns.search and ns.search.pending and GetTime() - ns.search.time < 5) then
       lastSearch = GetTime()
       pcall(DoSearch, c.id)
@@ -6514,7 +6578,8 @@ do
     elseif k == "every" then c.every = math.max(0.5, tonumber(v) or 2)
     elseif k == "sound" then c.sound = v ~= "off"
     elseif k == "auto" then c.auto = v ~= "off"
-    elseif k ~= "" and k ~= "show" then P("/fp trade [itemID] | floor 23g | lot 1 | every 2 | sound on/off | auto on/off") return end
+    elseif k == "drop" then c.drop = math.max(0, tonumber(v) or 5)
+    elseif k ~= "" and k ~= "show" then P("/fp trade [itemID] | floor 23g | lot 1 | every 2 | drop 5 | sound on/off | auto on/off") return end
     ns.ShowWin("trade", true)
     P(("trader: %s, floor %s, lot %d, refresh %gs, sound %s, auto %s"):format(ItemName(c.id), TR.Floor(c.id) and money(TR.Floor(c.id)) or "none", c.lot, c.every, c.sound and "on" or "off", c.auto and "on" or "off"))
     ns.Refresh()

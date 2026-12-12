@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.44.9"
+local VERSION = "0.45.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8698,7 +8698,7 @@ do
   local w = MakeWin("snipe", function() return SN.Decide() end, "ForeverPlanSnipeButton")
   SN.w = w
   local f = w.f
-  f:SetSize(430, 370)
+  f:SetSize(430, 396)
   if f.SetBackdropColor then f:SetBackdropColor(0.02, 0.05, 0.06, 0.92) end
   w.doBtn:SetSize(290, 28)
   local function G(c) return ("%.2fg"):format((c or 0) / 10000) end   -- copper -> "0.54g"
@@ -8799,10 +8799,55 @@ do
   Txt("Flask batch", 10, yB); Box(82, yB + 2, 34, function() return tostring(SN.Cfg().batch) end,
     function(t) local v = tonumber(t); if v and v >= 1 and math.floor(v) ~= SN.Cfg().batch then SN.Cfg().batch = math.floor(v); SN.Cfg().target = {} end end)
   Txt("(sets every herb's target)", 122, yB, "GameFontDisableSmall")
-  w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 10, -316); w.body:SetPoint("RIGHT", -8, 0); w.body:SetHeight(16)
+  -- 0.45.0: place your own bait: post 1 unit of this herb at a price you type (below your ceiling) to pull
+  -- undercutters under your buy limit. Snipe never buys your own units (it only counts other sellers').
+  local yP = -318
+  Txt("Bait price", 10, yP)
+  Box(72, yP + 2, 56, function() local b = SN.Cfg().bait; local v = b and b[SN.Focus().id]; return v and ("%.4f"):format(v / 10000) or "" end,
+    function(t) local c = SN.Cfg(); c.bait = c.bait or {}; c.bait[SN.Focus().id] = ParseG(t) end)
+  Txt("g", 130, yP)
+  local bb = CreateFrame("Button", "ForeverPlanSnipeBaitButton", f, "UIPanelButtonTemplate")
+  bb:SetSize(270, 20); bb:SetPoint("TOPLEFT", 144, yP + 4)
+  function SN.BaitState()
+    local h, c = SN.Focus(), SN.Cfg()
+    local p = c.bait and c.bait[h.id]
+    if not ns.ahOpen then return nil, "open the AH" end
+    if ns.postConfirm then return "confirm" end
+    if not p then return nil, "type a price" end
+    if p >= SN.Cap(h) then return nil, ("must be under ceiling %s"):format(G(SN.Cap(h))) end
+    if ItemCount(h.id) < 1 then return nil, "no " .. ItemName(h.id) .. " in bags" end
+    return "post", nil, p
+  end
+  function SN.UpdateBait()
+    local st, why, p = SN.BaitState()
+    if st == "confirm" then bb:SetText("Confirm bait post"); bb:Enable()
+    elseif st == "post" then bb:SetText(("Place bait: 1 %s @ %s"):format(ItemName(SN.Focus().id), money(p))); bb:Enable()
+    else bb:SetText("Bait: " .. tostring(why)); bb:Disable() end
+  end
+  bb:SetScript("OnClick", function()
+    local st, why, p = SN.BaitState()
+    if st == "confirm" then
+      local pc = ns.postConfirm
+      ns.postConfirm = nil
+      if pc.c then call(C_AuctionHouse.ConfirmPostCommodity, pc.loc, pc.dur, pc.qty, pc.price)
+      else call(C_AuctionHouse.ConfirmPostItem, pc.loc, pc.dur, pc.qty, nil, pc.price) end
+      ns.Refresh()
+      return
+    end
+    if st ~= "post" then P("snipe bait: " .. tostring(why)) return end
+    local h = SN.Focus()
+    local bag, slot, info = FindInBags(h.id)
+    if not bag then P("snipe bait: none in bags") return end
+    PostNow({ duration = 1 }, h.id, bag, slot, info, 1, p)
+    Log(("snipe: bait post %d x1 @%d (ceiling %d)"):format(h.id, p, SN.Cap(h)))
+    local sc = ns.searchCache and ns.searchCache[h.id]; if sc then sc.time = 0 end
+    ns.Refresh()
+  end)
+  w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 10, -342); w.body:SetPoint("RIGHT", -8, 0); w.body:SetHeight(16)
 
   function SN.Fill()
     local c, h = SN.Cfg(), SN.Focus()
+    if SN.UpdateBait then pcall(SN.UpdateBait) end
     for i, x in ipairs(SN.HERBS) do
       local b = tabs[i]
       if x.id == h.id then b:LockHighlight() else b:UnlockHighlight() end

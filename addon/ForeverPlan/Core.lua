@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.45.6"
+local VERSION = "0.45.7"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -4832,8 +4832,10 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
     if e == "COMMODITY_PURCHASE_FAILED" then
       local pb = ns.pendingBuy
       ns.pendingBuy = nil
-      Log(("FAILED buy %s x%s (%s)"):format(pb and pb.itemID or "?", pb and pb.qty or "?", tostring(ns.lastError)))
-      P("|cffff5555purchase failed|r" .. (ns.lastError and (": " .. ns.lastError) or "") .. ". Not counted; press to retry.")
+      if pb then
+        Log(("FAILED buy %s x%s (%s)"):format(pb.itemID or "?", pb.qty or "?", tostring(ns.lastError)))
+        P("|cffff5555purchase failed|r" .. (ns.lastError and (": " .. ns.lastError) or "") .. ". Not counted; press to retry.")
+      end
       if pb and ns.snipeSt and pb.st == ns.snipeSt and ns.SN and ns.SN.Kick then pcall(ns.SN.Kick, pb.itemID) end
     else
       Log("price unavailable")
@@ -4869,6 +4871,15 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
   elseif e == "AUCTION_HOUSE_SHOW_ERROR" then
     ns.lastError = "AH error " .. tostring(a1)
     Log(ns.lastError)
+    -- 0.45.7: an AH error right after a Snipe Confirm = that purchase failed
+    local pbE = ns.pendingBuy
+    if pbE and ns.snipeSt and pbE.st == ns.snipeSt and GetTime() - (pbE.t or 0) < 5 then
+      ns.pendingBuy = nil
+      Log(("FAILED buy %s x%s (%s)"):format(pbE.itemID or "?", pbE.qty or "?", ns.lastError))
+      P("|cffff5555purchase failed|r: " .. ns.lastError .. ". Not counted; press to retry.")
+      if ns.SN and ns.SN.Kick then pcall(ns.SN.Kick, pbE.itemID) end
+      ns.Refresh()
+    end
     -- 0.45.4: a price check the AH refused ends now, not after a 5 s hang
     local qp0 = ns.quotePending
     if qp0 and GetTime() - (qp0.t or 0) < 5 then
@@ -8844,6 +8855,13 @@ do
     local w = WIN and WIN.snipe
     if c.auto == false or not (w and w.f and w.f:IsShown()) then return end
     -- 0.45.4: never sit on a dead state
+    -- 0.45.7: a Snipe purchase the AH never answered (no "done", no "failed") is cleared after 4 s, not 20
+    local pb0 = ns.pendingBuy
+    if pb0 and ns.snipeSt and pb0.st == ns.snipeSt and GetTime() - (pb0.t or 0) > 4 then
+      ns.pendingBuy = nil
+      Log(("snipe: purchase %d x%d got no answer in 4 s, cleared (check your bags/mail)"):format(pb0.itemID or 0, pb0.qty or 0))
+      SN.Kick(pb0.itemID); ns.Refresh()
+    end
     local qp = ns.quotePending
     if qp and tracked[qp.itemID] and GetTime() - (qp.t or 0) > 2.5 then
       ns.quotePending = nil; Log("snipe: price check got no answer in 2.5 s, cleared"); ns.Refresh()

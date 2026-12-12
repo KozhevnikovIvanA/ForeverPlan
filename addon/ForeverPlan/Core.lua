@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.45.1"
+local VERSION = "0.45.2"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -613,7 +613,8 @@ end
 ---------------------------------------------------------------- own sales: mailbox + owned auctions
 local function ScanMail()
   if not (GetInboxNumItems and GetInboxHeaderInfo) then return end
-  local added = 0
+  local added, seenNow = 0, {}
+  DB.seenMailN = DB.seenMailN or {}
   for i = 1, GetInboxNumItems() do
     local _, _, sender, subject, money, _, daysLeft = GetInboxHeaderInfo(i)
     if subject and daysLeft then
@@ -622,11 +623,16 @@ local function ScanMail()
       if itype or subject:find("[Aa]uction") then
         local arrive = time() - math.floor((30 - daysLeft) * 86400)
         local key = subject .. "|" .. tostring(money) .. "|" .. math.floor(arrive / 1800)
-        if not DB.seenMail[key] then
+        -- 0.45.2: identical mails (same subject, gold and half hour) are counted, not merged into one
+        seenNow[key] = (seenNow[key] or 0) + 1
+        local had = DB.seenMailN[key] or (DB.seenMail[key] and 1 or 0)
+        if seenNow[key] > had then
+          DB.seenMailN[key] = seenNow[key]
           DB.seenMail[key] = arrive
           DB.sales[#DB.sales + 1] = { t = arrive, subj = subject, money = money, type = itype, item = itemName,
                                       bid = bid, buyout = buyout, dep = deposit, cut = cut, char = CharKey() }
           added = added + 1
+          if ns.SN and ns.SN.OnMail then pcall(ns.SN.OnMail, subject, itype, itemName, bid, buyout, cut, money) end
         end
       end
     end
@@ -4842,7 +4848,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
       if ns.BB and ns.BB.Spend then pcall(ns.BB.Spend, pb.itemID, pb.qty, pb.qty * (pb.unit or 0)) end
       if ns.WT and ns.WT.Spend then pcall(ns.WT.Spend, pb.itemID, pb.qty, pb.qty * (pb.unit or 0)) end
       if ns.FI and ns.FI.Spend then pcall(ns.FI.Spend, pb.itemID, pb.qty, pb.qty * (pb.unit or 0)) end
-      if ns.SN and ns.SN.Spend then pcall(ns.SN.Spend, pb.itemID, pb.qty, pb.qty * (pb.unit or 0)) end
+      if ns.SN and ns.SN.Spend then pcall(ns.SN.Spend, pb.itemID, pb.qty, pb.qty * (pb.unit or 0), ns.snipeSt ~= nil and pb.st == ns.snipeSt) end
       DB.mailIn = DB.mailIn or {}
       DB.mailIn[pb.itemID] = (DB.mailIn[pb.itemID] or 0) + (pb.qty or 0)   -- AH purchases arrive by mail
     end
@@ -8593,12 +8599,66 @@ do
     end
     return { lo = lo, q = q, age = GetTime() - (s.time or 0) }
   end
-  function SN.Spend(id, qty, total)
+  function SN.Spend(id, qty, total, fromSnipe)
     if not tracked[id] then return end
     DB.snipePaid = DB.snipePaid or {}
     local p = DB.snipePaid[id] or { q = 0, c = 0 }
     p.q, p.c, p.t = p.q + (qty or 0), p.c + (total or 0), time()
     DB.snipePaid[id] = p
+    -- 0.45.2: profit log. A snipe buy gains (usual price - paid) per unit.
+    if fromSnipe then
+      DB.snipeLog = DB.snipeLog or {}
+      table.insert(DB.snipeLog, { t = time(), id = id, q = qty or 0, c = total or 0, base = SN.Baseline(id) })
+      while #DB.snipeLog > 5000 do table.remove(DB.snipeLog, 1) end
+    end
+  end
+  -- 0.45.2: your own bait. Sold = minus (usual price - what you got after the cut); expired = the deposit lost.
+  -- Resolved from your mailbox: "Auction successful" at the bait's price, or "Auction expired" for that herb.
+  function SN.OnMail(subject, itype, itemName, bid, qty, cut, money)
+    local B = DB.snipe and DB.snipe.baits
+    if not B or #B == 0 then return end
+    local id
+    for _, h in ipairs(SN.HERBS) do if ItemName(h.id) == itemName or (subject or ""):find(ItemName(h.id), 1, true) then id = h.id end end
+    if not id then return end
+    if itype == "seller" and bid and (qty or 0) > 0 then
+      local unit = math.floor(bid / qty + 0.5)
+      for _, b in ipairs(B) do
+        if not b.st and b.id == id and b.p == unit then
+          b.st, b.net, b.done = "sold", (bid - (cut or 0)) / qty, time()
+          Log(("snipe: bait sold %d @%d"):format(id, unit))
+          return
+        end
+      end
+    elseif (subject or ""):find("expired", 1, true) then
+      for _, b in ipairs(B) do
+        if not b.st and b.id == id and time() - b.t > 3600 then b.st, b.done = "expired", time(); Log(("snipe: bait expired %d @%d"):format(id, b.p)) return end
+      end
+    end
+  end
+  -- totals since t0 (nil = all time): gain from buys, loss from sold bait, deposits lost on expired bait
+  function SN.Profit(t0, onlyId)
+    local r = { buyQ = 0, gain = 0, soldQ = 0, soldLoss = 0, expQ = 0, expLoss = 0, open = 0 }
+    for _, x in ipairs(DB.snipeLog or {}) do
+      if (not t0 or x.t >= t0) and (not onlyId or x.id == onlyId) and x.base then
+        r.buyQ = r.buyQ + x.q; r.gain = r.gain + (x.base * x.q - x.c)
+      end
+    end
+    for _, b in ipairs((DB.snipe and DB.snipe.baits) or {}) do
+      if (not t0 or b.t >= t0) and (not onlyId or b.id == onlyId) then
+        if b.st == "sold" then r.soldQ = r.soldQ + 1; r.soldLoss = r.soldLoss + ((b.base or b.p) - (b.net or b.p))
+        elseif b.st == "expired" then r.expQ = r.expQ + 1; r.expLoss = r.expLoss + (b.dep or 0)
+        else r.open = r.open + 1 end
+      end
+    end
+    r.net = r.gain - r.soldLoss - r.expLoss
+    return r
+  end
+  function SN.ProfitText()
+    local t = date("*t"); t.hour, t.min, t.sec = 0, 0, 0
+    local d, a = SN.Profit(time(t)), SN.Profit(nil)
+    local function sg(c) c = math.floor(c + 0.5); return (c < 0 and "|cffff5555-" or "|cff33ff33+") .. money(math.abs(c)) .. "|r" end
+    return ("Today %s (bought %d under usual %s, bait sold %d %s, expired %d %s%s)   All time %s"):format(
+      sg(d.net), d.buyQ, sg(d.gain), d.soldQ, sg(-d.soldLoss), d.expQ, sg(-d.expLoss), d.open > 0 and (", " .. d.open .. " bait up") or "", sg(a.net))
   end
   local function Lines()
     if SN.w then return "" end   -- the window shows them as rows
@@ -8635,7 +8695,7 @@ do
   function SN.Decide()
     local c = SN.Cfg()
     local head = SN.w and "" or ("Batch %d flasks, buy at %d%% under the %d-min median.\n"):format(c.batch, math.floor(c.disc * 100 + 0.5), math.floor(c.win / 60))
-    if SN.w then pcall(SN.Fill) end
+    if SN.w then pcall(SN.Fill); local okP, pt = pcall(SN.ProfitText); head = okP and pt or "" end
     if not ns.ahOpen then return { label = "(open the AH)", text = head .. Lines() } end
     local pb, q, qp = ns.pendingBuy, ns.quote, ns.quotePending
     if pb and tracked[pb.itemID] then return { label = "Buying...", text = head .. Lines() } end
@@ -8715,6 +8775,13 @@ do
     elseif verb == "auto" then c.auto = rest ~= "off"; P("snipe: auto-refresh " .. (c.auto and "on" or "off"))
     elseif verb == "every" and n and n >= 0.2 then c.every = n; P(("snipe: one search every %.2f s"):format(n))
     elseif verb == "sound" then c.sound = rest ~= "off"; P("snipe: sound on a deal " .. (c.sound and "on" or "off"))
+    elseif verb == "profit" then
+      for _, h in ipairs(SN.HERBS) do
+        local r = SN.Profit(nil, h.id)
+        P(("snipe %s: bought %d under usual price %s; bait sold %d -%s, expired %d -%s, %d up; net %s%s"):format(ItemName(h.id), r.buyQ, money(math.floor(math.max(0, r.gain))),
+          r.soldQ, money(math.floor(math.max(0, r.soldLoss))), r.expQ, money(math.floor(r.expLoss)), r.open, r.net < 0 and "-" or "+", money(math.floor(math.abs(r.net)))))
+      end
+      return
     elseif verb == "leave1" then for _, h in ipairs(SN.HERBS) do c.leave[h.id] = rest ~= "off" end; P("snipe: leave 1 cheap unit up " .. (rest ~= "off" and "on" or "off") .. " for all herbs")
     elseif verb == "cap" then
       local name, price = rest:match("^(.-)%s+(%S+)$")
@@ -8741,7 +8808,7 @@ do
   local w = MakeWin("snipe", function() return SN.Decide() end, "ForeverPlanSnipeButton")
   SN.w = w
   local f = w.f
-  f:SetSize(430, 396)
+  f:SetSize(430, 412)
   if f.SetBackdropColor then f:SetBackdropColor(0.02, 0.05, 0.06, 0.92) end
   w.doBtn:SetSize(290, 28)
   local function G(c) return ("%.2fg"):format((c or 0) / 10000) end   -- copper -> "0.54g"
@@ -8883,10 +8950,13 @@ do
     if not bag then P("snipe bait: none in bags") return end
     PostNow({ duration = 1 }, h.id, bag, slot, info, 1, p)
     Log(("snipe: bait post %d x1 @%d (ceiling %d)"):format(h.id, p, SN.Cap(h)))
+    local c = SN.Cfg(); c.baits = c.baits or {}
+    table.insert(c.baits, { t = time(), id = h.id, p = p, base = SN.Baseline(h.id) or SN.Cap(h), dep = (ns.DepUnit and ns.DepUnit(h.id)) or 0 })
+    while #c.baits > 1000 do table.remove(c.baits, 1) end
     local sc = ns.searchCache and ns.searchCache[h.id]; if sc then sc.time = 0 end
     ns.Refresh()
   end)
-  w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 10, -342); w.body:SetPoint("RIGHT", -8, 0); w.body:SetHeight(16)
+  w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 10, -342); w.body:SetPoint("RIGHT", -8, 0); w.body:SetHeight(30)
 
   function SN.Fill()
     local c, h = SN.Cfg(), SN.Focus()

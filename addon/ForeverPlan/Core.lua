@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.45.2"
+local VERSION = "0.45.3"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8546,8 +8546,10 @@ do
     end
   end
   -- median cheapest price over the window, from DB.floors and the 5-minute DB.shist snapshots
-  function SN.Baseline(id)
-    local win, now, v, t0 = SN.Cfg().win, time(), {}, nil
+  -- 0.45.3: after a break from the AH (a raid, a night) the 60-min window is empty and Snipe sat in "Learning"
+  -- for 5 minutes. Now it falls back to the median of the last 24 h until the 60-min window has enough points.
+  local function BaselineIn(id, win)
+    local now, v, t0 = time(), {}, nil
     for _, p in ipairs((DB.floors and DB.floors[id]) or {}) do
       if now - p[1] <= win then v[#v + 1] = p[2]; t0 = t0 and math.min(t0, p[1]) or p[1] end
     end
@@ -8566,6 +8568,13 @@ do
     if #v < MINPTS or not t0 or now - t0 < MINSPAN then return nil, #v end
     table.sort(v)
     return v[math.floor((#v + 1) / 2)], #v
+  end
+  function SN.Baseline(id)
+    local b, n = BaselineIn(id, SN.Cfg().win)
+    if b then return b, n, false end
+    local b2, n2 = BaselineIn(id, 24 * 3600)
+    if b2 then return b2, n2, true end
+    return nil, n
   end
   function SN.Cap(h) return SN.Cfg().caps[h.id] or h.cap end
   function SN.Limit(h)
@@ -8968,12 +8977,12 @@ do
       b:SetText((x.id == h.id and "|cffffffff" or "") .. ItemName(x.id) .. (need == 0 and " |cff33ff33done|r" or ""))
     end
     for _, show in ipairs(boxes) do show() end
-    local base, npts = SN.Baseline(h.id)
+    local base, npts, fell = SN.Baseline(h.id)
     local lim, cap = SN.Limit(h), SN.Cap(h)
     if lim then
       buyAt:SetText(("Buying at |cff33ff33%s|r or less"):format(G(lim)))
       local capped = base and math.floor(base * (1 - c.disc)) > cap
-      why:SetText(("Usual price %s (median of the last %d min). %s"):format(G(base), math.floor(c.win / 60),
+      why:SetText(("Usual price %s (median of the last %s). %s"):format(G(base), fell and "24 h, 60-min window still filling" or (math.floor(c.win / 60) .. " min"),
         capped and ("Your ceiling %s is lower, so it sets the price."):format(G(cap))
                or ("%d%% under that, ceiling %s."):format(math.floor(c.disc * 100 + 0.5), G(cap))))
     else

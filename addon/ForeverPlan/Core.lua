@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.45.9"
+local VERSION = "0.46.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -895,6 +895,7 @@ local function SaveSample(id, kind, rows)
   local okT, errT = pcall(ns.TapeRecord, id, rows)
   if not okT then Log("tape: " .. tostring(errT)) end
   if ns.SN and ns.SN.Note then pcall(ns.SN.Note, id, rows) end
+  if ns.SN and ns.SN.OwnWatch then pcall(ns.SN.OwnWatch, id, rows) end
   local r = {}
   for i = 1, math.min(#rows, 15) do
     local x = rows[i]
@@ -8563,6 +8564,54 @@ do
   -- listing (1 unit posted cheap to lure undercutters) doesn't drag the baseline down
   local tracked = {}
   for _, h in ipairs(SN.HERBS) do tracked[h.id] = h end
+  -- 0.46.0: how long each of your own listings of a Snipe herb stays up. Every search: your units per price; when
+  -- they drop at a price the search still reaches, that many were bought (or cancelled) -> DB.baitLife.
+  SN.own = {}
+  function SN.OwnWatch(id, rows)
+    if not tracked[id] or not DB then return end
+    local now, cur, deepest = GetTime(), {}, 0
+    for _, r in ipairs(rows) do
+      local p = math.floor(r.unit or 0)
+      if p > deepest then deepest = p end
+      local o = r.own or (r.mine and (r.qty or 1)) or 0
+      if o > 0 then cur[p] = (cur[p] or 0) + o end
+    end
+    local prev = SN.own[id] or {}
+    for p, x in pairs(prev) do
+      local nowQ = cur[p] or 0
+      if nowQ < x.q and (p <= deepest or nowQ > 0) then
+        local gone = x.q - nowQ
+        local life = time() - (x.post or x.wall)
+        DB.baitLife = DB.baitLife or {}
+        for _ = 1, gone do table.insert(DB.baitLife, { t = time(), id = id, p = p, life = life, posted = x.post ~= nil }) end
+        while #DB.baitLife > 3000 do table.remove(DB.baitLife, 1) end
+        Log(("snipe: your %d @%d gone after %ds (x%d)"):format(id, p, life, gone))
+        if SN.w then P(("|cffffcc66bait %s gone after %ds|r"):format(money(p), life)) end
+      end
+    end
+    local nxt = {}
+    for p, q in pairs(cur) do
+      local x = prev[p]
+      local post
+      for _, b in ipairs((DB.snipe and DB.snipe.baits) or {}) do if b.id == id and b.p == p and time() - b.t < 7200 then post = b.t end end
+      nxt[p] = { q = q, wall = (x and x.wall) or time(), post = post or (x and x.post) }
+    end
+    SN.own[id] = nxt
+  end
+  function SN.LifeReport()
+    local L = DB.baitLife or {}
+    if #L == 0 then P("bait life: nothing recorded yet") return end
+    P(("bait life: last %d"):format(math.min(15, #L)))
+    for i = #L, math.max(1, #L - 14), -1 do
+      local b = L[i]; P(("  %s  %s @ %s: gone after %ds"):format(date("%H:%M:%S", b.t), ItemName(b.id), money(b.p), b.life))
+    end
+    local by = {}
+    for _, b in ipairs(L) do if time() - b.t < 86400 then local k = b.id .. ":" .. b.p; by[k] = by[k] or { id = b.id, p = b.p, n = 0, fast = 0 }; by[k].n = by[k].n + 1; if b.life <= 10 then by[k].fast = by[k].fast + 1 end end end
+    local arr = {}
+    for _, v in pairs(by) do arr[#arr + 1] = v end
+    table.sort(arr, function(a, b) return a.p > b.p end)
+    for _, v in ipairs(arr) do P(("  %s @ %s: %d gone, %d within 10 s"):format(ItemName(v.id), money(v.p), v.n, v.fast)) end
+  end
   -- every search of a tracked herb: note the cheapest price from other sellers (one point per 10 s, 48 h kept)
   function SN.Note(id, rows)
     if not tracked[id] or not DB or ns.ahNeutral then return end
@@ -8943,6 +8992,7 @@ do
     elseif verb == "auto" then c.auto = rest ~= "off"; P("snipe: auto-refresh " .. (c.auto and "on" or "off"))
     elseif verb == "every" and n and n >= 0.2 then c.every = n; P(("snipe: one search every %.2f s"):format(n))
     elseif verb == "sound" then c.sound = rest ~= "off"; P("snipe: sound on a deal " .. (c.sound and "on" or "off"))
+    elseif verb == "life" or verb == "baitlife" then SN.LifeReport() return
     elseif verb == "profit" then
       for _, h in ipairs(SN.HERBS) do
         local r = SN.Profit(nil, h.id)
@@ -8976,7 +9026,7 @@ do
   local w = MakeWin("snipe", function() return SN.Decide() end, "ForeverPlanSnipeButton")
   SN.w = w
   local f = w.f
-  f:SetSize(430, 412)
+  f:SetSize(430, 436)
   if f.SetBackdropColor then f:SetBackdropColor(0.02, 0.05, 0.06, 0.92) end
   w.doBtn:SetSize(290, 28)
   local function G(c) return ("%.2fg"):format((c or 0) / 10000) end   -- copper -> "0.54g"
@@ -9127,11 +9177,71 @@ do
     local sc = ns.searchCache and ns.searchCache[h.id]; if sc then sc.time = 0 end
     ns.Refresh()
   end)
-  w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 10, -342); w.body:SetPoint("RIGHT", -8, 0); w.body:SetHeight(30)
+  -- 0.46.0: bait ladder: 1 unit per rung, from a start price down by a step %, one key press per rung
+  local yL = -342
+  Txt("Ladder", 10, yL)
+  Box(52, yL + 2, 50, function() local l = SN.Cfg().ladder; local v = l and l.start and l.start[SN.Focus().id]; return v and ("%.4f"):format(v / 10000) or "" end,
+    function(t) local c = SN.Cfg(); c.ladder = c.ladder or {}; c.ladder.start = c.ladder.start or {}; c.ladder.start[SN.Focus().id] = ParseG(t); SN.lad = nil end)
+  Txt("g -", 104, yL)
+  Box(122, yL + 2, 24, function() local l = SN.Cfg().ladder; return tostring((l and l.step) or 5) end,
+    function(t) local v = tonumber(t); local c = SN.Cfg(); c.ladder = c.ladder or {}; if v and v > 0 and v < 50 then c.ladder.step = v end; SN.lad = nil end)
+  Txt("% x", 148, yL)
+  Box(168, yL + 2, 20, function() local l = SN.Cfg().ladder; return tostring((l and l.n) or 4) end,
+    function(t) local v = tonumber(t); local c = SN.Cfg(); c.ladder = c.ladder or {}; if v and v >= 1 and v <= 10 then c.ladder.n = math.floor(v) end; SN.lad = nil end)
+  local lb = CreateFrame("Button", "ForeverPlanSnipeLadderButton", f, "UIPanelButtonTemplate")
+  lb:SetSize(222, 20); lb:SetPoint("TOPLEFT", 194, yL + 4)
+  local function LadderPrices()
+    local h, c = SN.Focus(), SN.Cfg()
+    local l = c.ladder or {}
+    local start = l.start and l.start[h.id]
+    if not start then
+      local lk = Look(h)
+      local s0 = ns.searchCache and ns.searchCache[h.id]
+      local lo
+      for _, r in ipairs((s0 and s0.rows) or {}) do if Others(r) > 0 and (r.unit or 0) > 0 then lo = r.unit break end end
+      if not lo then return nil end
+      start = math.floor(lo * (1 - (l.step or 5) / 100))
+    end
+    local out, p = {}, start
+    for i = 1, (l.n or 4) do out[i] = math.floor(p); p = p * (1 - (l.step or 5) / 100) end
+    return out
+  end
+  function SN.UpdateLadder()
+    if ns.postConfirm then lb:SetText("Confirm ladder post"); lb:Enable() return end
+    local h = SN.Focus()
+    if not SN.lad or SN.lad.id ~= h.id then local pr = LadderPrices(); SN.lad = pr and { id = h.id, prices = pr, i = 1 } or nil end
+    if not SN.lad then lb:SetText("Ladder: search first"); lb:Disable() return end
+    if SN.lad.i > #SN.lad.prices then lb:SetText(("Ladder done (%d) - new one"):format(#SN.lad.prices)); lb:Enable() return end
+    if ItemCount(h.id) < 1 then lb:SetText("Ladder: none in bags"); lb:Disable() return end
+    lb:SetText(("Post %d/%d: 1 @ %s"):format(SN.lad.i, #SN.lad.prices, money(SN.lad.prices[SN.lad.i]))); lb:Enable()
+  end
+  lb:SetScript("OnClick", function()
+    if ns.postConfirm then
+      local pc = ns.postConfirm
+      ns.postConfirm = nil
+      if pc.c then call(C_AuctionHouse.ConfirmPostCommodity, pc.loc, pc.dur, pc.qty, pc.price)
+      else call(C_AuctionHouse.ConfirmPostItem, pc.loc, pc.dur, pc.qty, nil, pc.price) end
+      ns.Refresh() return
+    end
+    local h = SN.Focus()
+    if not SN.lad or SN.lad.i > #SN.lad.prices then SN.lad = nil; SN.UpdateLadder() return end
+    local p = SN.lad.prices[SN.lad.i]
+    local bag, slot, info = FindInBags(h.id)
+    if not bag then P("ladder: none in bags") return end
+    PostNow({ duration = 1 }, h.id, bag, slot, info, 1, p)
+    Log(("snipe: ladder post %d x1 @%d (%d/%d)"):format(h.id, p, SN.lad.i, #SN.lad.prices))
+    local c = SN.Cfg(); c.baits = c.baits or {}
+    table.insert(c.baits, { t = time(), id = h.id, p = p, base = SN.Baseline(h.id) or SN.Cap(h), dep = (ns.DepUnit and ns.DepUnit(h.id)) or 0, ladder = true })
+    SN.lad.i = SN.lad.i + 1
+    local sc = ns.searchCache and ns.searchCache[h.id]; if sc then sc.time = 0 end
+    ns.Refresh()
+  end)
+  w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 10, -366); w.body:SetPoint("RIGHT", -8, 0); w.body:SetHeight(30)
 
   function SN.Fill()
     local c, h = SN.Cfg(), SN.Focus()
     if SN.UpdateBait then pcall(SN.UpdateBait) end
+    if SN.UpdateLadder then pcall(SN.UpdateLadder) end
     for i, x in ipairs(SN.HERBS) do
       local b = tabs[i]
       if x.id == h.id then b:LockHighlight() else b:UnlockHighlight() end

@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.46.4"
+local VERSION = "0.46.5"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8583,7 +8583,8 @@ do
         local gone = x.q - nowQ
         local life = time() - (x.post or x.wall)
         DB.baitLife = DB.baitLife or {}
-        local canc = (SN.cancelDone and SN.cancelDone[p] and GetTime() - SN.cancelDone[p] < 15) or (SN.lastCancel and SN.lastCancel.p == p)
+        local canc = SN.cancelDone and SN.cancelDone[p] and GetTime() - SN.cancelDone[p] < 15
+        local pend = SN.lastCancel and SN.lastCancel.p == p
         if canc and SN.cancelDone then SN.cancelDone[p] = nil end
         for _ = 1, gone do table.insert(DB.baitLife, { t = time(), id = id, p = p, life = life, posted = x.post ~= nil, cancel = canc or nil }) end
         while #DB.baitLife > 3000 do table.remove(DB.baitLife, 1) end
@@ -8591,7 +8592,7 @@ do
         if SN.cb and SN.cb.id == id and SN.cb.p == p and not SN.cb.sent then
           Log(("snipe: bait %d @%d bought before cancel (%.1fs up)"):format(id, p, GetTime() - SN.cb.t)); SN.cb = nil
         end
-        if SN.w and not canc then P(("|cffffcc66bait %s bought after %ds|r"):format(money(p), life)) end
+        if SN.w and not canc and not pend then P(("|cffffcc66bait %s bought after %ds|r"):format(money(p), life)) end
       end
     end
     local nxt = {}
@@ -9208,11 +9209,16 @@ do
     local ef = CreateFrame("Frame")
     for _, ev in ipairs({ "AUCTION_HOUSE_AUCTION_CREATED", "OWNED_AUCTIONS_UPDATED", "AUCTION_HOUSE_SHOW_ERROR", "AUCTION_CANCELED",
                           "PLAYER_MONEY", "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" }) do pcall(ef.RegisterEvent, ef, ev) end
-    ef:SetScript("OnEvent", function(_, e)
+    ef:SetScript("OnEvent", function(_, e, a1)
       local cb = SN.cb
+      -- 0.46.5: the created event carries the new auction's ID: no owned-list lookup needed
+      if cb and e == "AUCTION_HOUSE_AUCTION_CREATED" and type(a1) == "number" and not cb.aid then
+        cb.aid = a1; cb.aidT = GetTime(); Log(("snipe: bait %d @%d auction id %d from created event (%.1fs)"):format(cb.id, cb.p, a1, GetTime() - cb.t)); ns.Refresh()
+      end
       -- the server took the bait: deposit charged or auction created. Then look up its auction ID.
       if cb and not cb.ok and (e == "AUCTION_HOUSE_AUCTION_CREATED" or (e == "PLAYER_MONEY" and GetMoney() < (cb.money or 0))) then
         cb.ok = GetTime()
+        if cb.aid then return end
         Log(("snipe: bait %d @%d accepted by AH in %.1fs (%s)"):format(cb.id, cb.p, GetTime() - cb.t, e == "PLAYER_MONEY" and "deposit" or "created"))
         C_Timer.After(0.2, SN.QueryOwn)
         C_Timer.After(1.2, function() if SN.cb == cb and not cb.aid then SN.QueryOwn() end end)
@@ -9227,17 +9233,45 @@ do
       if e == "PLAYER_MONEY" then return end
       if e == "AUCTION_HOUSE_AUCTION_CREATED" then return
       elseif e == "OWNED_AUCTIONS_UPDATED" then
-        if cb and not cb.sent then pcall(SN.FindBaitAid) end
-      elseif SN.lastCancel and GetTime() - SN.lastCancel.t < 3 then
+        if cb and not cb.sent and not cb.aid then pcall(SN.FindBaitAid) end
+        if SN.lastCancel and SN.lastCancel.ack then pcall(SN.VerifyCancel) end
+      elseif SN.lastCancel and GetTime() - SN.lastCancel.t < 3 and not SN.lastCancel.ack then
+        -- 0.46.5: AUCTION_CANCELED also fires when the bait had already sold. Check the owned list: sold (status 1)
+        -- or gone (cancelled).
         local lc = SN.lastCancel
-        if e == "AUCTION_CANCELED" then
-          Log(("snipe: bait cancel done %d @%d"):format(lc.id, lc.p))
-          P(("|cff33ff33bait %s cancelled after %.1fs|r (comes back by mail)"):format(money(lc.p), lc.up or 0))
-          SN.cancelDone = SN.cancelDone or {}; SN.cancelDone[lc.p] = GetTime()
-        else Log(("snipe: bait cancel refused by AH (bought first?) %d @%d"):format(lc.id, lc.p)); P("|cffff9900bait cancel refused: probably bought already|r") end
-        SN.lastCancel = nil
+        lc.ack = e
+        Log(("snipe: bait cancel answer %s for %d @%d, checking owned list"):format(e, lc.id, lc.p))
+        C_Timer.After(0.3, SN.QueryOwn)
+        C_Timer.After(1.5, function() if SN.lastCancel == lc then SN.QueryOwn() end end)
+        C_Timer.After(4, function()
+          if SN.lastCancel == lc then Log(("snipe: bait cancel result unknown %d @%d (%s)"):format(lc.id, lc.p, tostring(lc.ack))); SN.lastCancel = nil end
+        end)
       end
     end)
+  end
+  function SN.VerifyCancel()
+    local lc = SN.lastCancel
+    if not (lc and lc.aid) then return end
+    local n = C_AuctionHouse.GetNumOwnedAuctions and C_AuctionHouse.GetNumOwnedAuctions() or 0
+    local st
+    for i = 1, n do
+      local o = C_AuctionHouse.GetOwnedAuctionInfo(i)
+      if o and o.auctionID == lc.aid then st = o.status or 0 break end
+    end
+    local res
+    if st == nil then res = "cancelled" elseif st ~= 0 then res = "sold" else return end   -- still active: wait for the next list
+    SN.lastCancel = nil
+    DB.baitCancel = DB.baitCancel or {}
+    local rec = DB.baitCancel[#DB.baitCancel]
+    if rec and rec.aid == lc.aid then rec.res = res end
+    if res == "cancelled" then
+      Log(("snipe: bait cancel CONFIRMED %d @%d after %.1fs (not in owned list)"):format(lc.id, lc.p, lc.up or 0))
+      P(("|cff33ff33bait %s cancelled after %.1fs|r (comes back by mail)"):format(money(lc.p), lc.up or 0))
+      SN.cancelDone = SN.cancelDone or {}; SN.cancelDone[lc.p] = GetTime()
+    else
+      Log(("snipe: bait %d @%d SOLD before the cancel (pressed at %.1fs)"):format(lc.id, lc.p, lc.up or 0))
+      P(("|cffff9900bait %s was bought before your cancel (%.1fs)|r"):format(money(lc.p), lc.up or 0))
+    end
   end
   function SN.BaitState()
     local h, c = SN.Focus(), SN.Cfg()
@@ -9290,9 +9324,9 @@ do
       if ok then
         cb.sent = true
         SN.cancelled = SN.cancelled or {}; SN.cancelled[cb.aid] = true
-        SN.lastCancel = { t = GetTime(), id = cb.id, p = cb.p, up = up }
+        SN.lastCancel = { t = GetTime(), id = cb.id, p = cb.p, up = up, aid = cb.aid }
         DB.baitCancel = DB.baitCancel or {}
-        table.insert(DB.baitCancel, { t = time(), id = cb.id, p = cb.p, up = math.floor(up * 10 + 0.5) / 10 })
+        table.insert(DB.baitCancel, { t = time(), id = cb.id, p = cb.p, up = math.floor(up * 10 + 0.5) / 10, aid = cb.aid })
         while #DB.baitCancel > 2000 do table.remove(DB.baitCancel, 1) end
         for _, b in ipairs(SN.Cfg().baits or {}) do if b.id == cb.id and b.p == cb.p and time() - b.t < 30 then b.cancel = true end end
         SN.cb = nil

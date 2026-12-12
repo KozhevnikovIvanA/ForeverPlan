@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.45.3"
+local VERSION = "0.45.4"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -4696,6 +4696,12 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
     Log(("%s %s %s | rep step: %s | secure btn %s | stack: %s"):format(e, tostring(a1), tostring(a2),
       tostring(w and w.cur and w.cur.label), tostring(_G.ForeverPlanSecurerep and _G.ForeverPlanSecurerep:IsShown()),
       (debugstack and debugstack(2, 6, 0) or ""):gsub("\n", " / ")))
+    -- 0.45.4: the automatic Snipe price check was refused: back to two presses, and drop the stuck check
+    if tostring(a2):find("StartCommoditiesPurchase", 1, true) and ns.SN then
+      ns.SN.preOK = false
+      if ns.quotePending and ns.quotePending.pre then ns.quotePending = nil end
+      P("Snipe: the game needs a key press for the price check too, so buying stays two presses")
+    end
   end
   if ns.RepTrack then local okR, errR = pcall(ns.RepTrack, e, a1, a2, a3); if not okR then Log("reptrack error: " .. tostring(errR)) end end
   if ns.AutoCrate and (e == "GOSSIP_SHOW" or e == "QUEST_GREETING" or e == "QUEST_DETAIL" or e == "QUEST_PROGRESS" or e == "QUEST_COMPLETE" or e == "MERCHANT_SHOW") then
@@ -4828,6 +4834,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
       ns.pendingBuy = nil
       Log(("FAILED buy %s x%s (%s)"):format(pb and pb.itemID or "?", pb and pb.qty or "?", tostring(ns.lastError)))
       P("|cffff5555purchase failed|r" .. (ns.lastError and (": " .. ns.lastError) or "") .. ". Not counted; press to retry.")
+      if pb and ns.snipeSt and pb.st == ns.snipeSt and ns.SN and ns.SN.Kick then pcall(ns.SN.Kick, pb.itemID) end
     else
       Log("price unavailable")
     end
@@ -4853,6 +4860,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
       DB.mailIn[pb.itemID] = (DB.mailIn[pb.itemID] or 0) + (pb.qty or 0)   -- AH purchases arrive by mail
     end
     P("purchase done")
+    if pb and ns.snipeSt and pb.st == ns.snipeSt and ns.SN and ns.SN.Kick then pcall(ns.SN.Kick, pb.itemID) end
   elseif e == "UI_ERROR_MESSAGE" then
     if ns.ahOpen or ns.merchantOpen or ns.tradeOpen then
       ns.lastError = tostring(a2 or a1)
@@ -4861,6 +4869,16 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
   elseif e == "AUCTION_HOUSE_SHOW_ERROR" then
     ns.lastError = "AH error " .. tostring(a1)
     Log(ns.lastError)
+    -- 0.45.4: a price check the AH refused ends now, not after a 5 s hang
+    local qp0 = ns.quotePending
+    if qp0 and GetTime() - (qp0.t or 0) < 5 then
+      ns.quotePending = nil
+      if ns.search then ns.search.stale = true end
+      local sc = ns.searchCache and ns.searchCache[qp0.itemID]; if sc then sc.time = 0 end
+      Log(("price check %d refused (%s)"):format(qp0.itemID, ns.lastError))
+      if ns.SN and ns.SN.Kick then pcall(ns.SN.Kick, qp0.itemID) end
+      ns.Refresh()
+    end
     local lb = ns.lastBid
     if lb and GetTime() - lb.t < 5 then
       lb.st.bought = math.max(0, (lb.st.bought or 0) - lb.qty)
@@ -8755,15 +8773,46 @@ do
   -- auto-refresh (0.42.8): while the Snipe window is open at the AH, search one herb about every second (the one
   -- with a deal on the button to keep it fresh, else the oldest), paused during a quote or a purchase and whenever
   -- the AH says its message queue is busy. Buying stays two key presses: the game requires them.
-  local lastAuto, hadDeal = 0, false
-  C_Timer.NewTicker(0.25, function()
+  local lastAuto, hadDeal, lastQuote = 0, false, 0
+  -- 0.45.4: search again right away after a purchase or a refused price check
+  function SN.Kick(id)
+    lastAuto = 0
+    C_Timer.After(0.05, function() if ns.ahOpen and not ns.quotePending and not ns.pendingBuy then pcall(DoSearch, id) end end)
+  end
+  C_Timer.NewTicker(0.1, function()
     if not DB or not ns.ahOpen then hadDeal = false return end
     local c = SN.Cfg()
     local w = WIN and WIN.snipe
     if c.auto == false or not (w and w.f and w.f:IsShown()) then return end
-    local deal = FindDeal()
+    -- 0.45.4: never sit on a dead state
+    local qp = ns.quotePending
+    if qp and tracked[qp.itemID] and GetTime() - (qp.t or 0) > 2.5 then
+      ns.quotePending = nil; Log("snipe: price check got no answer in 2.5 s, cleared"); ns.Refresh()
+    end
+    local q = ns.quote
+    if q and tracked[q.itemID] and C_AuctionHouse.GetQuoteDurationRemaining then
+      local left = C_AuctionHouse.GetQuoteDurationRemaining()
+      if not left or left <= 0 then ns.quote = nil; ns.Refresh() end
+    end
+    local deal, n, lim = FindDeal()
     if deal and not hadDeal and c.sound ~= false and PlaySound then pcall(PlaySound, 8959) end
     hadDeal = deal and true or false
+    -- 0.45.4: fetch the price for a deal by itself, so your one press is the Confirm (the game requires a key press
+    -- for the Confirm only). If the game refuses that without a key press, Snipe goes back to two presses.
+    if deal and c.prequote ~= false and SN.preOK ~= false and not (ns.pc or ns.quote or ns.quotePending or ns.pendingBuy)
+       and GetTime() - lastQuote > 0.4
+       and not (C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady()) then
+      lastQuote = GetTime()
+      ns.snipeSt = ns.snipeSt or {}
+      ns.quotePending = { itemID = deal.id, qty = n, maxUnit = lim, strict = true, t = GetTime(), st = ns.snipeSt, pre = true }
+      local ok, err = pcall(C_AuctionHouse.StartCommoditiesPurchase, deal.id, n)
+      if not ok then
+        ns.quotePending = nil; SN.preOK = false
+        Log("snipe: automatic price check not allowed (" .. tostring(err) .. "); buying stays two presses")
+      end
+      ns.Refresh()
+      return
+    end
     if ns.pc or ns.quote or ns.quotePending or ns.pendingBuy then return end
     if ns.search and ns.search.pending and GetTime() - (ns.search.time or 0) < 3 then return end
     if GetTime() - lastAuto < (c.every or 0.5) then return end

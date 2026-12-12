@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.45.5"
+local VERSION = "0.45.6"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8648,17 +8648,49 @@ do
     for _, h in ipairs(SN.HERBS) do if ItemName(h.id) == itemName or (subject or ""):find(ItemName(h.id), 1, true) then id = h.id end end
     if not id then return end
     if itype == "seller" and bid and (qty or 0) > 0 then
+      -- 0.45.6: one mail can carry several bait sales (the AH groups them: "Dreamfoil (16)"), and the same mail is
+      -- seen again with 0 gold after you take it: count each unit once, from the mail with the gold in it
+      if (money or 0) <= 0 then return end
       local unit = math.floor(bid / qty + 0.5)
+      local left = qty
       for _, b in ipairs(B) do
+        if left <= 0 then break end
         if not b.st and b.id == id and b.p == unit then
           b.st, b.net, b.done = "sold", (bid - (cut or 0)) / qty, time()
-          Log(("snipe: bait sold %d @%d"):format(id, unit))
-          return
+          left = left - 1
         end
       end
+      if left < qty then Log(("snipe: bait sold %d x%d @%d"):format(id, qty - left, unit)) end
     elseif (subject or ""):find("expired", 1, true) then
       for _, b in ipairs(B) do
         if not b.st and b.id == id and time() - b.t > 3600 then b.st, b.done = "expired", time(); Log(("snipe: bait expired %d @%d"):format(id, b.p)) return end
+      end
+    end
+  end
+  -- 0.45.6: redo the sold/unsold status of every bait from the sale mails on record (fixes counts from 0.45.2-0.45.5)
+  function SN.Reconcile()
+    local B = DB.snipe and DB.snipe.baits
+    if not B or #B == 0 then return end
+    for _, b in ipairs(B) do if b.st == "sold" then b.st, b.net, b.done = nil, nil, nil end end
+    for _, h in ipairs(SN.HERBS) do
+      local nm, t0 = ItemName(h.id), nil
+      for _, b in ipairs(B) do if b.id == h.id then t0 = t0 and math.min(t0, b.t) or b.t end end
+      if t0 then
+        local mails = {}
+        for _, r in ipairs(DB.sales or {}) do
+          if r.type == "seller" and r.item == nm and (r.money or 0) > 0 and r.bid and (r.buyout or 0) > 0 and r.t >= t0 then mails[#mails + 1] = r end
+        end
+        table.sort(mails, function(a, b) return a.t < b.t end)
+        for _, r in ipairs(mails) do
+          local unit, left = math.floor(r.bid / r.buyout + 0.5), r.buyout
+          for _, b in ipairs(B) do
+            if left <= 0 then break end
+            if not b.st and b.id == h.id and b.p == unit and b.t <= r.t then
+              b.st, b.net, b.done = "sold", (r.bid - (r.cut or 0)) / r.buyout, r.t
+              left = left - 1
+            end
+          end
+        end
       end
     end
   end
@@ -8670,11 +8702,37 @@ do
         r.buyQ = r.buyQ + x.q; r.gain = r.gain + (x.base * x.q - x.c)
       end
     end
-    for _, b in ipairs((DB.snipe and DB.snipe.baits) or {}) do
+    -- 0.45.6: bait sold = every sale mail of a Snipe herb priced under its ceiling (you only list that low as bait),
+    -- counted per unit, whether or not the post itself was recorded. Usual price = the bait's own record when it has
+    -- one, else the median cheapest price in the hour before the sale.
+    local B = (DB.snipe and DB.snipe.baits) or {}
+    for _, h in ipairs(SN.HERBS) do
+      if not onlyId or h.id == onlyId then
+        local nm, cap = ItemName(h.id), SN.Cap(h)
+        for _, m in ipairs(DB.sales or {}) do
+          if m.type == "seller" and m.item == nm and (m.money or 0) > 0 and m.bid and (m.buyout or 0) > 0 and (not t0 or m.t >= t0) then
+            local unit = m.bid / m.buyout
+            if unit < cap then
+              local base
+              for _, b in ipairs(B) do if b.id == h.id and math.abs(b.p - unit) < 1 and b.base and b.t <= m.t then base = b.base end end
+              if not base then
+                local v = {}
+                for _, pt in ipairs((DB.floors and DB.floors[h.id]) or {}) do
+                  if pt[1] <= m.t - 3600 and pt[1] >= m.t - 3600 - SN.Cfg().win then v[#v + 1] = pt[2] end
+                end
+                table.sort(v); base = v[math.floor((#v + 1) / 2)] or cap
+              end
+              r.soldQ = r.soldQ + m.buyout
+              r.soldLoss = r.soldLoss + (base * m.buyout - (m.bid - (m.cut or 0)))
+            end
+          end
+        end
+      end
+    end
+    for _, b in ipairs(B) do
       if (not t0 or b.t >= t0) and (not onlyId or b.id == onlyId) then
-        if b.st == "sold" then r.soldQ = r.soldQ + 1; r.soldLoss = r.soldLoss + ((b.base or b.p) - (b.net or b.p))
-        elseif b.st == "expired" then r.expQ = r.expQ + 1; r.expLoss = r.expLoss + (b.dep or 0)
-        else r.open = r.open + 1 end
+        if b.st == "expired" then r.expQ = r.expQ + 1; r.expLoss = r.expLoss + (b.dep or 0)
+        elseif not b.st and time() - b.t < 7200 then r.open = r.open + 1 end   -- a 2 h listing that hasn't sold or expired
       end
     end
     r.net = r.gain - r.soldLoss - r.expLoss
@@ -8780,6 +8838,7 @@ do
     C_Timer.After(0.05, function() if ns.ahOpen and not ns.quotePending and not ns.pendingBuy then pcall(DoSearch, id) end end)
   end
   C_Timer.NewTicker(0.1, function()
+    if DB and not SN.reconciled then SN.reconciled = true; local okR, eR = pcall(SN.Reconcile); if not okR then Log("snipe reconcile: " .. tostring(eR)) end end
     if not DB or not ns.ahOpen then hadDeal = false return end
     local c = SN.Cfg()
     local w = WIN and WIN.snipe

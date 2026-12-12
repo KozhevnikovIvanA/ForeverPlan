@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.46.2"
+local VERSION = "0.46.3"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8969,6 +8969,7 @@ do
     end
     if ns.pc or ns.quote or ns.quotePending or ns.pendingBuy then return end
     if SN.holdUntil and GetTime() < SN.holdUntil then return end
+    if SN.BaitHover and SN.BaitHover() and not deal then return end   -- 0.46.3: keep the AH queue free for your bait press
     -- 0.45.9 hunt mode: once a deal is on the button, stop searching so the AH's message allowance is free for your
     -- Buy and Confirm. One check-search every c.hunt seconds (default 3) to see whether the deal is still there.
     if deal then
@@ -9193,6 +9194,7 @@ do
     for _, d in ipairs({ 4, 6, 8 }) do
       C_Timer.After(d, function()
         if not ns.ahOpen or ns.quotePending or ns.pendingBuy or ns.postConfirm or SN.huntT then return end
+        if SN.cb and SN.BaitHover and SN.BaitHover() then return end   -- a cancel press is coming: keep the queue free
         if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
         if Searching(id) then return end
         pcall(DoSearch, id)
@@ -9253,6 +9255,7 @@ do
     else bb:SetText("Bait: " .. tostring(why)); bb:Disable() end
   end
   bb:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  function SN.BaitHover() return (bb:IsMouseOver() or (SN.ladBtn and SN.ladBtn:IsMouseOver())) and true or false end
   bb:SetScript("OnClick", function(_, btn)
     if btn == "RightButton" then
       if SN.cb then Log(("snipe: bait %d @%d kept (right-click)"):format(SN.cb.id, SN.cb.p)); SN.cb = nil end
@@ -9273,7 +9276,7 @@ do
     if st == "cancel" then
       local cb = SN.cb
       if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
-        P("|cffff9900AH busy (throttle): press again|r"); Log("snipe: bait cancel press while throttled") return
+        Log("snipe: bait cancel press while AH busy, sending anyway")
       end
       local up = GetTime() - cb.t
       local ok = call(C_AuctionHouse.CancelAuction, cb.aid)
@@ -9292,8 +9295,10 @@ do
       ns.Refresh() return
     end
     if st ~= "post" then P("snipe bait: " .. tostring(why)) return end
+    -- 0.46.3: no refusal when the AH is busy (Snipe's own 0.5 s search was in flight on almost every press). Searches
+    -- stop while the mouse is on this button, so the queue is empty by the time you click.
     if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
-      P("|cffff9900AH busy (throttle): press again|r"); Log("snipe: bait press while throttled, not posted") return
+      Log("snipe: bait press while AH busy, posting anyway")
     end
     local h = SN.Focus()
     local bag, slot, info = FindInBags(h.id)
@@ -9320,6 +9325,7 @@ do
     function(t) local v = tonumber(t); local c = SN.Cfg(); c.ladder = c.ladder or {}; if v and v >= 1 and v <= 10 then c.ladder.n = math.floor(v) end; SN.lad = nil end)
   local lb = CreateFrame("Button", "ForeverPlanSnipeLadderButton", f, "UIPanelButtonTemplate")
   lb:SetSize(222, 20); lb:SetPoint("TOPLEFT", 194, yL + 4)
+  SN.ladBtn = lb
   local function LadderPrices()
     local h, c = SN.Focus(), SN.Cfg()
     local l = c.ladder or {}

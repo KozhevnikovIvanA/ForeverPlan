@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.45.7"
+local VERSION = "0.45.8"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8626,7 +8626,8 @@ do
   function SN.Leave(h) local v = SN.Cfg().leave[h.id]; if v == nil then return h.leave end return v end
   local function Look(h)
     local s = ns.searchCache and ns.searchCache[h.id]
-    if not (s and s.rows and not s.pending) then return nil end
+    -- 0.45.8: keep using the last list while the next search is in flight (the Buy button used to vanish on every refresh)
+    if not (s and s.rows) then return nil end
     local lim, lo, q = SN.Limit(h), nil, 0
     for _, r in ipairs(s.rows) do
       local o = Others(r)
@@ -8781,7 +8782,14 @@ do
     local keep = SN.Leave(h) and 1 or 0
     if need > 0 then
       local l, lim = Look(h), SN.Limit(h)
-      if l and lim and l.age <= FRESH and l.q - keep > 0 then return h, math.min(l.q - keep, need), lim end
+      -- 0.45.8 optimistic: the quote checks the price anyway, so a list up to 30 s old is good enough to ask for one
+      local c = SN.Cfg()
+      local fresh = (c.optimistic ~= false) and 30 or FRESH
+      if l and lim and l.age <= fresh and l.q - keep > 0 then
+        local n = math.min(l.q - keep, need)
+        if (c.maxPer or 0) > 0 then n = math.min(n, c.maxPer) end
+        return h, n, lim
+      end
     end
   end
   local function Oldest()
@@ -9044,7 +9052,10 @@ do
   local yB = -294
   Txt("Flask batch", 10, yB); Box(82, yB + 2, 34, function() return tostring(SN.Cfg().batch) end,
     function(t) local v = tonumber(t); if v and v >= 1 and math.floor(v) ~= SN.Cfg().batch then SN.Cfg().batch = math.floor(v); SN.Cfg().target = {} end end)
-  Txt("(sets every herb's target)", 122, yB, "GameFontDisableSmall")
+  -- 0.45.8: optimistic Buy (ask for a quote from a list up to 30 s old) and a cap on units per purchase
+  Txt("Max/buy", 124, yB); Box(172, yB + 2, 30, function() local v = SN.Cfg().maxPer or 0; return v > 0 and tostring(v) or "all" end,
+    function(t) local v = tonumber(t); SN.Cfg().maxPer = (v and v > 0) and math.floor(v) or 0 end)
+  Check(214, yB, "Optimistic Buy", function() return SN.Cfg().optimistic ~= false end, function(v) SN.Cfg().optimistic = v end)
   -- 0.45.0: place your own bait: post 1 unit of this herb at a price you type (below your ceiling) to pull
   -- undercutters under your buy limit. Snipe never buys your own units (it only counts other sellers').
   local yP = -318

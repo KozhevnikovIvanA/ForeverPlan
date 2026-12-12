@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.46.3"
+local VERSION = "0.46.4"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8583,13 +8583,15 @@ do
         local gone = x.q - nowQ
         local life = time() - (x.post or x.wall)
         DB.baitLife = DB.baitLife or {}
-        for _ = 1, gone do table.insert(DB.baitLife, { t = time(), id = id, p = p, life = life, posted = x.post ~= nil }) end
+        local canc = (SN.cancelDone and SN.cancelDone[p] and GetTime() - SN.cancelDone[p] < 15) or (SN.lastCancel and SN.lastCancel.p == p)
+        if canc and SN.cancelDone then SN.cancelDone[p] = nil end
+        for _ = 1, gone do table.insert(DB.baitLife, { t = time(), id = id, p = p, life = life, posted = x.post ~= nil, cancel = canc or nil }) end
         while #DB.baitLife > 3000 do table.remove(DB.baitLife, 1) end
-        Log(("snipe: your %d @%d gone after %ds (x%d)"):format(id, p, life, gone))
+        Log(("snipe: your %d @%d gone after %ds (x%d)%s"):format(id, p, life, gone, canc and " (your cancel)" or ""))
         if SN.cb and SN.cb.id == id and SN.cb.p == p and not SN.cb.sent then
           Log(("snipe: bait %d @%d bought before cancel (%.1fs up)"):format(id, p, GetTime() - SN.cb.t)); SN.cb = nil
         end
-        if SN.w then P(("|cffffcc66bait %s gone after %ds|r"):format(money(p), life)) end
+        if SN.w and not canc then P(("|cffffcc66bait %s bought after %ds|r"):format(money(p), life)) end
       end
     end
     local nxt = {}
@@ -8609,7 +8611,7 @@ do
       local b = L[i]; P(("  %s  %s @ %s: gone after %ds"):format(date("%H:%M:%S", b.t), ItemName(b.id), money(b.p), b.life))
     end
     local by = {}
-    for _, b in ipairs(L) do if time() - b.t < 86400 then local k = b.id .. ":" .. b.p; by[k] = by[k] or { id = b.id, p = b.p, n = 0, fast = 0 }; by[k].n = by[k].n + 1; if b.life <= 10 then by[k].fast = by[k].fast + 1 end end end
+    for _, b in ipairs(L) do if time() - b.t < 86400 and not b.cancel then local k = b.id .. ":" .. b.p; by[k] = by[k] or { id = b.id, p = b.p, n = 0, fast = 0 }; by[k].n = by[k].n + 1; if b.life <= 10 then by[k].fast = by[k].fast + 1 end end end
     local arr = {}
     for _, v in pairs(by) do arr[#arr + 1] = v end
     table.sort(arr, function(a, b) return a.p > b.p end)
@@ -9180,7 +9182,8 @@ do
     -- accepted, but not among your active auctions in two owned lists: it was already bought
     if not best and cb.ok and GetTime() - cb.ok > 0.1 then
       cb.miss = (cb.miss or 0) + 1
-      if cb.miss >= 2 then
+      if cb.miss >= 2 and GetTime() - cb.ok < 2 then C_Timer.After(1, function() if SN.cb == cb and not cb.aid then SN.QueryOwn() end end) end
+      if cb.miss >= 3 and GetTime() - cb.ok >= 2 then
         Log(("snipe: bait %d @%d bought before cancel (%.1fs up, not in active list)"):format(cb.id, cb.p, GetTime() - cb.t))
         P(("|cffffcc66bait %s bought before you could cancel|r"):format(money(cb.p)))
         SN.cb = nil; ns.Refresh()
@@ -9227,7 +9230,10 @@ do
         if cb and not cb.sent then pcall(SN.FindBaitAid) end
       elseif SN.lastCancel and GetTime() - SN.lastCancel.t < 3 then
         local lc = SN.lastCancel
-        if e == "AUCTION_CANCELED" then Log(("snipe: bait cancel done %d @%d"):format(lc.id, lc.p))
+        if e == "AUCTION_CANCELED" then
+          Log(("snipe: bait cancel done %d @%d"):format(lc.id, lc.p))
+          P(("|cff33ff33bait %s cancelled after %.1fs|r (comes back by mail)"):format(money(lc.p), lc.up or 0))
+          SN.cancelDone = SN.cancelDone or {}; SN.cancelDone[lc.p] = GetTime()
         else Log(("snipe: bait cancel refused by AH (bought first?) %d @%d"):format(lc.id, lc.p)); P("|cffff9900bait cancel refused: probably bought already|r") end
         SN.lastCancel = nil
       end
@@ -9284,7 +9290,7 @@ do
       if ok then
         cb.sent = true
         SN.cancelled = SN.cancelled or {}; SN.cancelled[cb.aid] = true
-        SN.lastCancel = { t = GetTime(), id = cb.id, p = cb.p }
+        SN.lastCancel = { t = GetTime(), id = cb.id, p = cb.p, up = up }
         DB.baitCancel = DB.baitCancel or {}
         table.insert(DB.baitCancel, { t = time(), id = cb.id, p = cb.p, up = math.floor(up * 10 + 0.5) / 10 })
         while #DB.baitCancel > 2000 do table.remove(DB.baitCancel, 1) end

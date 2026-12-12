@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.44.4"
+local VERSION = "0.44.5"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6545,6 +6545,48 @@ do
   sd:SetScript("OnClick", function(self) TR.Cfg().sound = self:GetChecked() and true or false end)
   fset:HookScript("OnShow", function() if DB then au:SetChecked(TR.Cfg().auto); sd:SetChecked(TR.Cfg().sound) end end)
   w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 8, -46); w.body:SetPoint("BOTTOMRIGHT", -8, 36)
+  -- 0.44.5: a Post button that is always there (posts one lot at the price the window would use)
+  function TR.PostPrice(e)
+    local c = TR.Cfg()
+    local p
+    if e.target and (not e.myBest or e.target < e.myBest) then p = e.target
+    elseif e.myBest then p = e.myBest
+    else p = e.ref end
+    if not p then return nil, "no price yet" end
+    if e.band and p < e.band then return nil, "bait band" end
+    local fl = TR.Floor(c.id)
+    if fl and p < fl then return nil, "below floor" end
+    return math.floor(p)
+  end
+  w.doBtn:SetSize(240, 24)
+  local pb = CreateFrame("Button", "ForeverPlanTradePostButton", fset, "UIPanelButtonTemplate")
+  pb:SetSize(240, 24); pb:SetPoint("LEFT", w.doBtn, "RIGHT", 6, 0)
+  TR.pb = pb
+  pb:SetScript("OnClick", function()
+    local c = TR.Cfg()
+    if not ns.ahOpen then P("trader: open the AH") return end
+    if ns.postConfirm then P("trader: confirm the pending post first (left button)") return end
+    local e = TR.Eval(c.id)
+    if not e then pcall(DoSearch, c.id) return end
+    local price, why = TR.PostPrice(e)
+    if not price then P("trader: not posting (" .. tostring(why) .. ")") return end
+    local bag, slot, info = FindInBags(c.id)
+    if not bag then P("trader: none in bags") return end
+    local q = math.min(c.lot, ItemCount(c.id))
+    e.s.stale = true
+    PostNow({ duration = 1 }, c.id, bag, slot, info, q, price)
+    Log(("trade: post button %d x%d @%d"):format(c.id, q, price))
+  end)
+  function TR.UpdatePostButton()
+    local c = TR.Cfg()
+    local e = ns.ahOpen and TR.Eval(c.id)
+    local n = math.min(c.lot, ItemCount(c.id))
+    if not e then pb:SetText("Post (search first)"); pb:Disable() return end
+    local price, why = TR.PostPrice(e)
+    if n <= 0 then pb:SetText("Post: none in bags"); pb:Disable()
+    elseif not price then pb:SetText("Post: " .. why); pb:Disable()
+    else pb:SetText(("Post %d @ %s"):format(n, money(price))); pb:Enable() end
+  end
   -- auto-refresh + undercut alert
   local lastSearch, lastAlert = 0, nil
   C_Timer.NewTicker(0.25, function()
@@ -6576,6 +6618,7 @@ do
       if e.mine > 0 then TR.soldOut = nil end
       TR.prevMine = e.mine
     end
+    pcall(TR.UpdatePostButton)
     -- the window turns red while you're undercut (by a real listing), green while on top
     if w.f.SetBackdropColor then
       if e and e.under and e.target and e.target < (e.myBest or 0) then w.f:SetBackdropColor(0.35, 0.04, 0.04, 0.95)

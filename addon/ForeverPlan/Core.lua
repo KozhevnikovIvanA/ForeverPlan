@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.46.5"
+local VERSION = "0.46.6"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -913,7 +913,17 @@ local function DoSearch(id)
   ns.Refresh()
 end
 
+-- 0.46.6: how long the AH takes to answer each request (search, price check, confirm), in ms
+function ns.TM(kind, dt, extra)
+  if not DB then return end
+  DB.tm = DB.tm or {}
+  local L = DB.tm[kind] or {}
+  DB.tm[kind] = L
+  L[#L + 1] = { t = time(), ms = math.floor(dt * 1000 + 0.5), x = extra }
+  while #L > 400 do table.remove(L, 1) end
+end
 local function OnCommodityResults(id)
+  if ns.search and ns.search.itemID == id and ns.search.pending and ns.search.time then pcall(ns.TM, "search", GetTime() - ns.search.time) end
   local rows = {}
   local n = C_AuctionHouse.GetNumCommoditySearchResults(id) or 0
   for i = 1, n do
@@ -4812,6 +4822,11 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
   elseif e == "COMMODITY_PRICE_UPDATED" then
     local q = ns.quotePending
     ns.quotePending = nil
+    if q and q.t then
+      local dt = GetTime() - q.t
+      pcall(ns.TM, "price", dt, q.busy)
+      Log(("timing: price check answered in %d ms%s"):format(math.floor(dt * 1000 + 0.5), q.busy and (" (" .. q.busy .. ")") or ""))
+    end
     if q then
       -- a price that moved a little since the search: accept it when the extra is small (at most 20s in total
       -- and at most +50% per unit); otherwise cancel and offer "Still buy" at the new price instead of retrying
@@ -4836,6 +4851,10 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
       end
     end
   elseif e == "COMMODITY_PRICE_UNAVAILABLE" or e == "COMMODITY_PURCHASE_FAILED" then
+    local qT = ns.quotePending
+    if qT and qT.t and e == "COMMODITY_PRICE_UNAVAILABLE" then Log(("timing: price check UNAVAILABLE after %d ms"):format(math.floor((GetTime() - qT.t) * 1000 + 0.5))) end
+    local pbT = ns.pendingBuy
+    if pbT and pbT.t and e == "COMMODITY_PURCHASE_FAILED" then pcall(ns.TM, "confirm", GetTime() - pbT.t, "fail"); Log(("timing: confirm failed after %d ms"):format(math.floor((GetTime() - pbT.t) * 1000 + 0.5))) end
     ns.quotePending, ns.quote = nil, nil
     if ns.search then ns.search.stale = true end
     if e == "COMMODITY_PURCHASE_FAILED" then
@@ -4852,6 +4871,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
   elseif e == "COMMODITY_PURCHASE_SUCCEEDED" then
     local pb = ns.pendingBuy
     ns.pendingBuy = nil
+    if pb and pb.t then pcall(ns.TM, "confirm", GetTime() - pb.t, "ok"); Log(("timing: confirm answered in %d ms"):format(math.floor((GetTime() - pb.t) * 1000 + 0.5))) end
     if pb then
       pb.st.bought = (pb.st.bought or 0) + pb.qty
       if pb.sweep then DB.sweepBought[pb.itemID] = (DB.sweepBought[pb.itemID] or 0) + pb.qty end
@@ -8900,8 +8920,12 @@ do
       return { label = ("%sBuy %d %s at <= %s"):format(SN.huntT and "HUNT: " or "", n, ItemName(h.id), money(lim)), text = head .. Lines(),
                run = function()
                  ns.snipeSt = ns.snipeSt or {}
-                 ns.quotePending = { itemID = h.id, qty = n, maxUnit = lim, strict = true, t = GetTime(), st = ns.snipeSt }
+                 local busy
+                 if ns.search and ns.search.pending then busy = ("search in flight %.1fs"):format(GetTime() - (ns.search.time or GetTime())) end
+                 if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then busy = (busy and busy .. ", " or "") .. "AH busy" end
+                 ns.quotePending = { itemID = h.id, qty = n, maxUnit = lim, strict = true, t = GetTime(), st = ns.snipeSt, busy = busy }
                  if not call(C_AuctionHouse.StartCommoditiesPurchase, h.id, n) then ns.quotePending = nil end
+                 Log(("timing: price check sent %d x%d%s"):format(h.id, n, busy and (" (" .. busy .. ")") or ""))
                end }
     end
     local pick = Oldest()
@@ -9002,6 +9026,15 @@ do
     elseif verb == "every" and n and n >= 0.2 then c.every = n; P(("snipe: one search every %.2f s"):format(n))
     elseif verb == "sound" then c.sound = rest ~= "off"; P("snipe: sound on a deal " .. (c.sound and "on" or "off"))
     elseif verb == "life" or verb == "baitlife" then SN.LifeReport() return
+    elseif verb == "timing" then
+      for _, k in ipairs({ "search", "price", "confirm" }) do
+        local L, v = (DB.tm and DB.tm[k]) or {}, {}
+        for i = math.max(1, #L - 49), #L do v[#v + 1] = L[i].ms end
+        table.sort(v)
+        if #v > 0 then P(("timing %s: last %d, median %d ms, fastest %d, slowest %d"):format(k, #v, v[math.ceil(#v / 2)], v[1], v[#v]))
+        else P("timing " .. k .. ": nothing yet") end
+      end
+      return
     elseif verb == "profit" then
       for _, h in ipairs(SN.HERBS) do
         local r = SN.Profit(nil, h.id)

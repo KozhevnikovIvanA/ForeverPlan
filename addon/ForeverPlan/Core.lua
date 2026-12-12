@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.44.7"
+local VERSION = "0.44.8"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6558,7 +6558,10 @@ do
   local sdl = fset:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); sdl:SetPoint("LEFT", sd, "RIGHT", 0, 0); sdl:SetText("sound")
   sd:SetScript("OnClick", function(self) TR.Cfg().sound = self:GetChecked() and true or false end)
   fset:HookScript("OnShow", function() if DB then au:SetChecked(TR.Cfg().auto); sd:SetChecked(TR.Cfg().sound) end end)
-  w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 8, -46); w.body:SetPoint("BOTTOMRIGHT", -8, 36)
+  w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 8, -46); w.body:SetPoint("BOTTOMRIGHT", -8, 48)
+  -- 0.44.8: live status line (refreshed Ns ago / paused: why)
+  TR.status = fset:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  TR.status:SetPoint("BOTTOMLEFT", 10, 34); TR.status:SetJustifyH("LEFT")
   -- 0.44.5: a Post button that is always there (posts one lot at the price the window would use)
   function TR.PostPrice(e)
     local c = TR.Cfg()
@@ -6603,11 +6606,36 @@ do
   end
   -- auto-refresh + undercut alert
   local lastSearch, lastAlert = 0, nil
+  TR.nSearch = 0
+  local function SetStatus(t) if TR.status then TR.status:SetText(t) end end
+  -- 0.44.8: never stay paused on a stale state left behind by another window
+  local function PauseReason()
+    if ns.quote and C_AuctionHouse.GetQuoteDurationRemaining then
+      local left = C_AuctionHouse.GetQuoteDurationRemaining()
+      if not left or left <= 0 then ns.quote = nil end
+    end
+    local qp = ns.quotePending
+    if qp and (not qp.t or GetTime() - qp.t > 10) then ns.quotePending = nil end
+    local pb = ns.pendingBuy
+    if pb and (not pb.t or GetTime() - pb.t > 25) then ns.pendingBuy = nil; Log("trade: cleared a stuck pending buy") end
+    if ns.quote or ns.quotePending then return "a buy quote is open" end
+    if ns.pendingBuy then return "waiting for a purchase" end
+    if ns.pc then return "price check running" end
+    if ns.scanning then return "full scan running" end
+    if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then return "AH throttle" end
+  end
   C_Timer.NewTicker(0.25, function()
     if not (DB and ns.ahOpen and w.f:IsShown()) or ns.ahNeutral then return end
     local c = TR.Cfg()
-    if ns.pc or ns.quote or ns.quotePending or ns.pendingBuy or ns.scanning or ns.postConfirm then return end
-    if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
+    local why = PauseReason()
+    local s0 = ns.searchCache and ns.searchCache[c.id]
+    local age = s0 and s0.time and (GetTime() - s0.time)
+    if why then
+      SetStatus(("|cffff9900Paused:|r %s%s"):format(why, age and (" (last refresh %ds ago)"):format(math.floor(age)) or ""))
+      return
+    end
+    if not c.auto then SetStatus("|cff888888Auto-refresh off|r" .. (age and (" (last refresh %ds ago)"):format(math.floor(age)) or ""))
+    else SetStatus(("|cff33ff33Live|r: every %gs, last refresh %s, %d searches"):format(c.every, age and (("%.1fs ago"):format(age)) or "never", TR.nSearch)) end
     local e = TR.Eval(c.id)
     if e and (e.under or e.shared) then
       local key = e.state .. ":" .. tostring(e.other) .. ":" .. tostring(e.myBest)
@@ -6645,8 +6673,10 @@ do
       elseif e and e.mine == 0 and ItemCount(c.id) > 0 then w.f:SetBackdropColor(0.30, 0.22, 0.02, 0.95)   -- sold out: post again
       else w.f:SetBackdropColor(0.06, 0.06, 0.06, 0.92) end
     end
-    if c.auto and GetTime() - lastSearch >= c.every and not (ns.search and ns.search.pending and GetTime() - ns.search.time < 5) then
+    -- re-search every c.every seconds; a search that got no answer in 4s is sent again
+    if c.auto and GetTime() - lastSearch >= c.every and not (ns.search and ns.search.pending and GetTime() - ns.search.time < 4) then
       lastSearch = GetTime()
+      TR.nSearch = TR.nSearch + 1
       pcall(DoSearch, c.id)
     end
   end)

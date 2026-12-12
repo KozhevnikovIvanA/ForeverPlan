@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.46.6"
+local VERSION = "0.46.7"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8951,6 +8951,7 @@ do
     C_Timer.After(0.05, function() if ns.ahOpen and not ns.quotePending and not ns.pendingBuy then pcall(DoSearch, id) end end)
   end
   C_Timer.NewTicker(0.1, function()
+    if SN.WheelSync then pcall(SN.WheelSync) end
     if DB and not SN.reconciled then SN.reconciled = true; local okR, eR = pcall(SN.Reconcile); if not okR then Log("snipe reconcile: " .. tostring(eR)) end end
     if not DB or not ns.ahOpen then hadDeal = false return end
     if SN.cb or SN.cbShown then SN.cbShown = SN.CbActive() ~= nil; if SN.UpdateBait then pcall(SN.UpdateBait) end end
@@ -9446,6 +9447,50 @@ do
     local sc = ns.searchCache and ns.searchCache[h.id]; if sc then sc.time = 0 end
     ns.Refresh()
   end)
+  -- 0.46.7: wheel mode. While the AH and the Snipe window are open, every mouse-wheel tick is a real key press that
+  -- the addon spends on whatever is next: Confirm a quote at or under your max, else Buy a deal (price check), else
+  -- nothing (searching runs on its own). Scroll over the game world, not over a scrolling list.
+  Check(330, yB, "Wheel", function() return SN.Cfg().wheel == true end, function(v) SN.Cfg().wheel = v; SN.WheelSync() end)
+  local wb = CreateFrame("Button", "ForeverPlanSnipeWheel", UIParent)
+  wb:RegisterForClicks("AnyUp", "AnyDown")
+  SN.wst = { ticks = 0, buy = 0, confirm = 0, idle = 0 }
+  function SN.Wheel()
+    local ws = SN.wst
+    ws.ticks = ws.ticks + 1
+    local now = GetTime()
+    if now - (ws.last or 0) < 0.05 then return end   -- one action per 50 ms at most
+    local okD, d = pcall(SN.Decide)
+    if not (okD and d and d.run and d.label) then ws.idle = ws.idle + 1 return end
+    local L = d.label
+    local kind = (L:find("^Confirm") and "confirm") or (L:find("Buy %d") and "buy") or nil
+    if not kind then ws.idle = ws.idle + 1 return end
+    ws.last = now
+    ws[kind] = ws[kind] + 1
+    Log(("wheel: %s (%s)"):format(kind, L:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")))
+    local okR, eR = pcall(d.run)
+    if not okR then Log("wheel run error: " .. tostring(eR)) end
+    ns.Refresh()
+  end
+  wb:SetScript("OnClick", function() SN.Wheel() end)
+  function SN.WheelSync()
+    local want = SN.Cfg().wheel == true and ns.ahOpen and w.f:IsShown() and not ns.ahNeutral
+    if want == (SN.wheelOn or false) then return end
+    if InCombatLockdown and InCombatLockdown() then return end
+    if want then
+      SetOverrideBindingClick(wb, true, "MOUSEWHEELUP", "ForeverPlanSnipeWheel")
+      SetOverrideBindingClick(wb, true, "MOUSEWHEELDOWN", "ForeverPlanSnipeWheel")
+      P("|cff33ff33Snipe wheel ON|r: scroll over the game world to buy (camera zoom paused while the Snipe window is open)")
+    else
+      ClearOverrideBindings(wb)
+      local ws = SN.wst
+      if ws.ticks > 0 then
+        P(("Snipe wheel off (%d ticks: %d buy, %d confirm)"):format(ws.ticks, ws.buy, ws.confirm))
+        Log(("wheel session: %d ticks, %d buy, %d confirm, %d idle"):format(ws.ticks, ws.buy, ws.confirm, ws.idle))
+      end
+      SN.wst = { ticks = 0, buy = 0, confirm = 0, idle = 0 }
+    end
+    SN.wheelOn = want
+  end
   w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 10, -366); w.body:SetPoint("RIGHT", -8, 0); w.body:SetHeight(30)
 
   function SN.Fill()

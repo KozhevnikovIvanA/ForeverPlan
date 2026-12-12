@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.44.5"
+local VERSION = "0.44.6"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6425,6 +6425,11 @@ do
     e.ahead = 0
     if e.myPos then for i = 1, e.myPos - 1 do e.ahead = e.ahead + (s.rows[i].qty or 0) end end
     e.under = e.other and e.myBest and e.other < e.myBest
+    -- 0.44.6: "on top" = your listing is the cheapest AND nobody else is on that price level. Same price shared with
+    -- others: their newer listings sell before yours, so you're not on top (post again to be the newest).
+    e.top = e.myPos == 1 and Others(s.rows[1]) == 0
+    e.shared = e.myPos == 1 and not e.top and Others(s.rows[1]) or nil
+    e.state = e.top and "top" or (e.under and "under") or (e.shared and "shared") or (e.mine == 0 and "none") or "behind"
     -- bait guard (0.44.3): the reference is your cheapest listing, else your last post of this item; others more
     -- than `drop`% below it are treated as bait and not matched. target = cheapest other level inside the band.
     local ref = e.myBest
@@ -6474,8 +6479,10 @@ do
     -- what to post at: match the cheapest other listing inside the bait band
     local target = e.target
     local status
-    if e.myBest and not e.under then
+    if e.top then
       status = ("|cff66ff66On top|r at %s."):format(money(e.myBest))
+    elseif e.shared then
+      status = ("|cffff5555NOT ON TOP|r: %d unit(s) from others at your price %s sell first. Post again to be the newest."):format(e.shared, money(e.myBest))
     elseif e.under then
       status = ("|cffff5555UNDERCUT|r: %s is %s below you."):format(money(e.other), money(e.myBest - e.other))
     elseif TR.soldOut then
@@ -6488,7 +6495,8 @@ do
       L[#L + 1] = ("|cffff9933Bait? %d unit(s) from %s, more than %g%% below your %s: not matching.|r"):format(e.baitQ, money(e.bait), c.drop, money(e.ref))
     end
     local text = table.concat(L, "\n")
-    if e.myBest and not e.under then return { label = "Re-search (on top)", text = text, run = function() DoSearch(id) end } end
+    if e.top then return { label = "Re-search (on top)", text = text, run = function() DoSearch(id) end } end
+    if e.shared then target = e.myBest end
     if not target and not e.myBest and not e.bait and e.ref then target = e.ref end   -- nobody else selling: your last price
     if not target then
       return { label = e.bait and "Hold (bait below you)" or "Re-search", text = text .. (e.bait and "" or "\nNobody else is selling."), run = function() DoSearch(id) end }
@@ -6595,14 +6603,14 @@ do
     if ns.pc or ns.quote or ns.quotePending or ns.pendingBuy or ns.scanning or ns.postConfirm then return end
     if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
     local e = TR.Eval(c.id)
-    if e and e.under then
-      local key = tostring(e.other) .. ":" .. tostring(e.myBest)
+    if e and (e.under or e.shared) then
+      local key = e.state .. ":" .. tostring(e.other) .. ":" .. tostring(e.myBest)
       if key ~= lastAlert then
         lastAlert = key
         if c.sound then PlaySound(8959) end
-        Log(("trade: undercut %d by %d (mine %d)%s"):format(c.id, e.other, e.myBest, e.bait and " bait?" or ""))
+        Log(("trade: %s %d other %s mine %s%s"):format(e.state, c.id, tostring(e.other), tostring(e.myBest), e.bait and " bait?" or ""))
       end
-    elseif e and not e.under then lastAlert = nil end
+    elseif e and e.top then lastAlert = nil end
     -- sales (0.44.4): your listed units went down without a cancel from the Repost window -> sold
     if e then
       local prev = TR.prevMine
@@ -6621,8 +6629,8 @@ do
     pcall(TR.UpdatePostButton)
     -- the window turns red while you're undercut (by a real listing), green while on top
     if w.f.SetBackdropColor then
-      if e and e.under and e.target and e.target < (e.myBest or 0) then w.f:SetBackdropColor(0.35, 0.04, 0.04, 0.95)
-      elseif e and e.myBest and not e.under then w.f:SetBackdropColor(0.03, 0.12, 0.05, 0.92)
+      if e and ((e.under and e.target and e.target < (e.myBest or 0)) or e.shared) then w.f:SetBackdropColor(0.35, 0.04, 0.04, 0.95)
+      elseif e and e.top then w.f:SetBackdropColor(0.03, 0.12, 0.05, 0.92)
       elseif e and e.mine == 0 and ItemCount(c.id) > 0 then w.f:SetBackdropColor(0.30, 0.22, 0.02, 0.95)   -- sold out: post again
       else w.f:SetBackdropColor(0.06, 0.06, 0.06, 0.92) end
     end

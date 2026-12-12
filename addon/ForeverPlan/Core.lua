@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.44.0"
+local VERSION = "0.44.1"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8112,9 +8112,9 @@ do
   local SN = {}
   ns.SN = SN
   local FRESH, MINPTS, MINSPAN = 5, 6, 300
-  SN.HERBS = {   -- Flask of Distilled Wisdom: per flask, default cap (copper)
-    { id = 13463, per = 30, cap = 5400, depth = 20, leave = true },     -- Dreamfoil 0.54g, leave 1 up as bait
-    { id = 13467, per = 10, cap = 2000, depth = 20, leave = true },     -- Icecap 0.20g, leave 1 up as bait
+  SN.HERBS = {   -- Flask of Distilled Wisdom: per flask (fallback; the learned recipe wins, 0.44.1), default cap (copper)
+    { id = 13463, per = 20, cap = 5400, depth = 20, leave = true },     -- Dreamfoil 0.54g, leave 1 up as bait (11 Dec hotfix: 20, was 30)
+    { id = 13467, per = 6, cap = 2000, depth = 20, leave = true },      -- Icecap 0.20g, leave 1 up as bait (11 Dec hotfix: 6, was 10)
     { id = 13468, per = 1, cap = 140000, depth = 3, leave = false },    -- Black Lotus 14g, buy every cheap one
   }
   function SN.Cfg()
@@ -8177,7 +8177,15 @@ do
     return math.min(SN.Cap(h), math.floor(b * (1 - SN.Cfg().disc)))
   end
   -- how many to hold in total: set per herb in the window, else per-flask amount x batch
-  function SN.Target(h) local c = SN.Cfg(); return c.target[h.id] or h.per * c.batch end
+  -- herbs per flask from your learned Flask of Distilled Wisdom recipe (follows Blizzard's recipe changes)
+  function SN.Per(h)
+    local r = ns.RecipeFor and ns.RecipeFor(13511)
+    if r and r.reag then
+      for i = 1, #r.reag - 1, 2 do if r.reag[i] == h.id then return r.reag[i + 1] end end
+    end
+    return h.per
+  end
+  function SN.Target(h) local c = SN.Cfg(); return c.target[h.id] or SN.Per(h) * c.batch end
   function SN.Need(h) return math.max(0, SN.Target(h) - ns.WT.Held(h.id)) end
   -- leave 1 cheap unit up as bait (per herb, set in the window)
   function SN.Leave(h) local v = SN.Cfg().leave[h.id]; if v == nil then return h.leave end return v end

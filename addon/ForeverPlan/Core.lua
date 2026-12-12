@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.45.4"
+local VERSION = "0.45.5"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -4697,7 +4697,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
       tostring(w and w.cur and w.cur.label), tostring(_G.ForeverPlanSecurerep and _G.ForeverPlanSecurerep:IsShown()),
       (debugstack and debugstack(2, 6, 0) or ""):gsub("\n", " / ")))
     -- 0.45.4: the automatic Snipe price check was refused: back to two presses, and drop the stuck check
-    if tostring(a2):find("StartCommoditiesPurchase", 1, true) and ns.SN then
+    if ns.SN and ((ns.quotePending and ns.quotePending.pre) or tostring(a2):find("StartCommoditiesPurchase", 1, true)) then
       ns.SN.preOK = false
       if ns.quotePending and ns.quotePending.pre then ns.quotePending = nil end
       P("Snipe: the game needs a key press for the price check too, so buying stays two presses")
@@ -8799,7 +8799,8 @@ do
     hadDeal = deal and true or false
     -- 0.45.4: fetch the price for a deal by itself, so your one press is the Confirm (the game requires a key press
     -- for the Confirm only). If the game refuses that without a key press, Snipe goes back to two presses.
-    if deal and c.prequote ~= false and SN.preOK ~= false and not (ns.pc or ns.quote or ns.quotePending or ns.pendingBuy)
+    -- 0.45.5: the game blocks this without a key press (ADDON_ACTION_BLOCKED), so it is off unless c.prequote = true
+    if deal and c.prequote == true and SN.preOK ~= false and not (ns.pc or ns.quote or ns.quotePending or ns.pendingBuy)
        and GetTime() - lastQuote > 0.4
        and not (C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady()) then
       lastQuote = GetTime()

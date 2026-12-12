@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.44.6"
+local VERSION = "0.44.7"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6428,7 +6428,12 @@ do
     -- 0.44.6: "on top" = your listing is the cheapest AND nobody else is on that price level. Same price shared with
     -- others: their newer listings sell before yours, so you're not on top (post again to be the newest).
     e.top = e.myPos == 1 and Others(s.rows[1]) == 0
-    e.shared = e.myPos == 1 and not e.top and Others(s.rows[1]) or nil
+    -- not top but nobody is cheaper: others' listings at your price are ahead of yours in the list (0.44.7: the
+    -- list has one row per listing, so "ahead" counts them; a merged row counts its other units)
+    if e.myBest and not e.top and not e.under then
+      local n = e.ahead > 0 and e.ahead or Others(s.rows[e.myPos])
+      e.shared = n > 0 and n or nil
+    end
     e.state = e.top and "top" or (e.under and "under") or (e.shared and "shared") or (e.mine == 0 and "none") or "behind"
     -- bait guard (0.44.3): the reference is your cheapest listing, else your last post of this item; others more
     -- than `drop`% below it are treated as bait and not matched. target = cheapest other level inside the band.
@@ -6538,6 +6543,7 @@ do
     e:SetScript("OnEditFocusLost", function(self) local v = tonumber(self:GetText()); if v then set(v) end; self:SetText(get()) end)
     e:SetScript("OnEscapePressed", function(self) self:SetText(get()); self:ClearFocus() end)
     e:SetScript("OnShow", function(self) if DB then self:SetText(get()) end end)
+    TR.boxes = TR.boxes or {}; TR.boxes[#TR.boxes + 1] = e
     return e
   end
   local function G(c) local f2 = TR.Floor(c.id); return f2 and string.format("%.2f", f2 / 10000) or "" end
@@ -6627,6 +6633,11 @@ do
       TR.prevMine = e.mine
     end
     pcall(TR.UpdatePostButton)
+    if not TR.inited then
+      TR.inited = true
+      for _, b in ipairs(TR.boxes or {}) do pcall(function() b:GetScript("OnShow")(b) end) end
+      au:SetChecked(c.auto); sd:SetChecked(c.sound)
+    end
     -- the window turns red while you're undercut (by a real listing), green while on top
     if w.f.SetBackdropColor then
       if e and ((e.under and e.target and e.target < (e.myBest or 0)) or e.shared) then w.f:SetBackdropColor(0.35, 0.04, 0.04, 0.95)

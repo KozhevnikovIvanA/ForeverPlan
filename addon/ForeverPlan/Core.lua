@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.44.8"
+local VERSION = "0.44.9"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6247,8 +6247,40 @@ function ForeverPlan_WritsNext() ns.Press("writs") end
 -- It does NOT repost: the units come back by mail (deposit lost) and you post them yourself.
 -- Commodities only (stackables). Settings: /fp repost [auto on|off | debug]
 do
-  local RP = { gone = {}, skip = {} }
+  local RP = { gone = {}, skip = {}, pend = {} }
   ns.RP = RP
+  -- 0.44.9: confirm each cancel with the server. AUCTION_CANCELED = done; a throttle drop or AH error right after
+  -- a press = not done (the row comes back so the next press retries it). Once the server has confirmed one cancel
+  -- this session, a cancel with no confirmation after 6s is also treated as not done.
+  do
+    local rf = CreateFrame("Frame")
+    for _, ev2 in ipairs({ "AUCTION_CANCELED", "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED", "AUCTION_HOUSE_SHOW_ERROR" }) do pcall(rf.RegisterEvent, rf, ev2) end
+    local function Undo(why)
+      local n = 0
+      for aid, t in pairs(RP.pend) do
+        if GetTime() - t < 3 then RP.pend[aid] = nil; RP.gone[aid] = nil; n = n + 1; Log(("repost: cancel %s not done (%s)"):format(tostring(aid), why)) end
+      end
+      if n > 0 then P(("|cffff5555cancel didn't go through (%s): press again|r"):format(why)); ns.Refresh() end
+    end
+    rf:SetScript("OnEvent", function(_, e, a1)
+      if e == "AUCTION_CANCELED" then
+        RP.confirmSeen = true
+        if a1 and RP.pend[a1] then RP.pend[a1] = nil; Log(("repost: cancel %s confirmed"):format(tostring(a1)))
+        else for aid, t in pairs(RP.pend) do if GetTime() - t < 6 then RP.pend[aid] = nil break end end end
+      elseif e == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then Undo("AH throttle")
+      else Undo("AH error " .. tostring(a1)) end
+    end)
+    C_Timer.NewTicker(0.5, function()
+      if not RP.confirmSeen then return end
+      for aid, t in pairs(RP.pend) do
+        if GetTime() - t > 6 then
+          RP.pend[aid] = nil; RP.gone[aid] = nil
+          Log(("repost: cancel %s not confirmed after 6s"):format(tostring(aid)))
+          P("|cffff5555a cancel wasn't confirmed by the server: press again|r"); ns.Refresh()
+        end
+      end
+    end)
+  end
   function RP.Cfg()
     DB.ui.repost = DB.ui.repost or {}
     local c = DB.ui.repost
@@ -6304,8 +6336,9 @@ do
     if not ns.ahOpen then return { label = "(AH closed)", text = "At the AH, click one of your auctions in the Auctions tab." } end
     if not id then return { label = "(pick an item)", text = "Click one of your auctions in the Auctions tab (or search an item you have listed)." } end
     local nm = ItemName(id)
-    if Searching(id) then return { label = "Searching...", text = nm } end
     local e = RP.Eval(id)
+    -- 0.44.9: keep the last list (and the button) while a re-search is in flight; the Trader re-searches every few s
+    if not e and Searching(id) then return { label = "Searching...", text = nm } end
     if not e then return { label = "Search " .. nm, text = "No fresh price list for " .. nm .. " (commodities only).", run = function() DoSearch(id) end } end
     local L = { ("|cffffd100%s|r  your rows in the price list (%d rows, 1 = front)"):format(nm, e.total) }
     for i = #e.rows, 1, -1 do
@@ -6323,10 +6356,15 @@ do
       return { label = ("Cancel lowest: %d @ %s"):format(a.q, money(a.p)),
         text = text .. ("\nCancels row %d (deposit ~%s lost, units come back by mail)."):format(e.next.pos, money(math.floor(dep * a.q))),
         run = function()
+          RP.lastPress = GetTime()
+          if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
+            P("|cffff9900AH busy (throttle): press again in a moment|r"); Log("repost: press while AH throttled, not sent") return
+          end
           if C_AuctionHouse.CanCancelAuction and not C_AuctionHouse.CanCancelAuction(a.aid) then P("that auction can't be cancelled right now"); RP.skip[a.aid] = true return end
           local ok = call(C_AuctionHouse.CancelAuction, a.aid)
           if ok then
             RP.gone[a.aid] = GetTime()
+            RP.pend[a.aid] = GetTime()
             Log(("repost: cancel aid %s item %d x%d @%d row %d%s"):format(tostring(a.aid), id, a.q, a.p, e.next.pos, a.shared and " (shared row)" or ""))
             C_Timer.After(1, function()
               local po = (Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0
@@ -6628,6 +6666,7 @@ do
     if not (DB and ns.ahOpen and w.f:IsShown()) or ns.ahNeutral then return end
     local c = TR.Cfg()
     local why = PauseReason()
+    if not why and ns.RP and ns.RP.lastPress and GetTime() - ns.RP.lastPress < 3 then why = "cancelling (Repost)" end
     local s0 = ns.searchCache and ns.searchCache[c.id]
     local age = s0 and s0.time and (GetTime() - s0.time)
     if why then

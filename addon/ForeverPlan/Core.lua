@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.44.3"
+local VERSION = "0.44.4"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6478,6 +6478,8 @@ do
       status = ("|cff66ff66On top|r at %s."):format(money(e.myBest))
     elseif e.under then
       status = ("|cffff5555UNDERCUT|r: %s is %s below you."):format(money(e.other), money(e.myBest - e.other))
+    elseif TR.soldOut then
+      status = ("|cffffd100SOLD|r: all your listings sold%s. Post a new one."):format(TR.soldAt and (" (" .. date("%H:%M:%S", TR.soldAt) .. ")") or "")
     else
       status = "|cffffaa00You have nothing listed.|r"
     end
@@ -6487,6 +6489,7 @@ do
     end
     local text = table.concat(L, "\n")
     if e.myBest and not e.under then return { label = "Re-search (on top)", text = text, run = function() DoSearch(id) end } end
+    if not target and not e.myBest and not e.bait and e.ref then target = e.ref end   -- nobody else selling: your last price
     if not target then
       return { label = e.bait and "Hold (bait below you)" or "Re-search", text = text .. (e.bait and "" or "\nNobody else is selling."), run = function() DoSearch(id) end }
     end
@@ -6558,10 +6561,26 @@ do
         Log(("trade: undercut %d by %d (mine %d)%s"):format(c.id, e.other, e.myBest, e.bait and " bait?" or ""))
       end
     elseif e and not e.under then lastAlert = nil end
+    -- sales (0.44.4): your listed units went down without a cancel from the Repost window -> sold
+    if e then
+      local prev = TR.prevMine
+      local cancelled = false
+      for _, tc in pairs((ns.RP and ns.RP.gone) or {}) do if GetTime() - tc < 10 then cancelled = true end end
+      if prev and e.mine < prev and not cancelled and not (ns.lastPostAt and GetTime() - ns.lastPostAt < 3) then
+        Log(("trade: sold %d x%d (listed %d -> %d)"):format(c.id, prev - e.mine, prev, e.mine))
+        if e.mine == 0 then
+          TR.soldOut, TR.soldAt = true, time()
+          if c.sound then PlaySound(8960) end
+        end
+      end
+      if e.mine > 0 then TR.soldOut = nil end
+      TR.prevMine = e.mine
+    end
     -- the window turns red while you're undercut (by a real listing), green while on top
     if w.f.SetBackdropColor then
       if e and e.under and e.target and e.target < (e.myBest or 0) then w.f:SetBackdropColor(0.35, 0.04, 0.04, 0.95)
       elseif e and e.myBest and not e.under then w.f:SetBackdropColor(0.03, 0.12, 0.05, 0.92)
+      elseif e and e.mine == 0 and ItemCount(c.id) > 0 then w.f:SetBackdropColor(0.30, 0.22, 0.02, 0.95)   -- sold out: post again
       else w.f:SetBackdropColor(0.06, 0.06, 0.06, 0.92) end
     end
     if c.auto and GetTime() - lastSearch >= c.every and not (ns.search and ns.search.pending and GetTime() - ns.search.time < 5) then

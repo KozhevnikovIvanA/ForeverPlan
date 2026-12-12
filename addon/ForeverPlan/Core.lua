@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.45.8"
+local VERSION = "0.45.9"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -4821,9 +4821,17 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
         ns.quote = { itemID = q.itemID, qty = q.qty, unit = a1, total = a2 }
       else
         pcall(C_AuctionHouse.CancelCommoditiesPurchase)
-        P(("quote %s > max %s, cancelled: press Still buy to pay it"):format(money(a1), money(q.maxUnit)))
+        if ns.snipeSt and q.st == ns.snipeSt then
+          -- 0.45.9: someone took the cheap units: drop the old list and search again at once
+          P(("snipe: gone, quote %s > max %s (nothing paid)"):format(money(a1), money(q.maxUnit)))
+          Log(("snipe quote %d x%d @%d > max %d, cancelled"):format(q.itemID, q.qty or 0, a1, q.maxUnit))
+          local sc = ns.searchCache and ns.searchCache[q.itemID]; if sc then sc.time = 0 end
+          if ns.SN then ns.SN.huntT = nil; if ns.SN.Kick then pcall(ns.SN.Kick, q.itemID) end end
+        else
+          P(("quote %s > max %s, cancelled: press Still buy to pay it"):format(money(a1), money(q.maxUnit)))
+          if q.st then q.st.slow = true; q.st.needMax = a1 end
+        end
         if ns.search then ns.search.stale = true end
-        if q.st then q.st.slow = true; q.st.needMax = a1 end
       end
     end
   elseif e == "COMMODITY_PRICE_UNAVAILABLE" or e == "COMMODITY_PURCHASE_FAILED" then
@@ -6734,6 +6742,7 @@ do
     if qp and (not qp.t or GetTime() - qp.t > 10) then ns.quotePending = nil end
     local pb = ns.pendingBuy
     if pb and (not pb.t or GetTime() - pb.t > 25) then ns.pendingBuy = nil; Log("trade: cleared a stuck pending buy") end
+    if ns.SN and ns.SN.Hunting and ns.SN.Hunting() then return "Snipe is hunting" end
     if ns.quote or ns.quotePending then return "a buy quote is open" end
     if ns.pendingBuy then return "waiting for a purchase" end
     if ns.pc then return "price check running" end
@@ -8833,7 +8842,7 @@ do
     -- a fresh search with cheap units (leaving 1 up as bait, 0.42.7): buy them
     local h, n, lim = FindDeal()
     if h then
-      return { label = ("Buy %d %s at <= %s"):format(n, ItemName(h.id), money(lim)), text = head .. Lines(),
+      return { label = ("%sBuy %d %s at <= %s"):format(SN.huntT and "HUNT: " or "", n, ItemName(h.id), money(lim)), text = head .. Lines(),
                run = function()
                  ns.snipeSt = ns.snipeSt or {}
                  ns.quotePending = { itemID = h.id, qty = n, maxUnit = lim, strict = true, t = GetTime(), st = ns.snipeSt }
@@ -8852,8 +8861,14 @@ do
   -- the AH says its message queue is busy. Buying stays two key presses: the game requires them.
   local lastAuto, hadDeal, lastQuote = 0, false, 0
   -- 0.45.4: search again right away after a purchase or a refused price check
+  function SN.Hunting()
+    local w = WIN and WIN.snipe
+    if not (w and w.f and w.f:IsShown()) then SN.huntT = nil return false end
+    return SN.huntT ~= nil or (ns.quotePending ~= nil and tracked[ns.quotePending.itemID] ~= nil) or (ns.quote ~= nil and tracked[ns.quote.itemID] ~= nil)
+  end
   function SN.Kick(id)
     lastAuto = 0
+    SN.huntT = nil
     C_Timer.After(0.05, function() if ns.ahOpen and not ns.quotePending and not ns.pendingBuy then pcall(DoSearch, id) end end)
   end
   C_Timer.NewTicker(0.1, function()
@@ -8900,6 +8915,15 @@ do
       return
     end
     if ns.pc or ns.quote or ns.quotePending or ns.pendingBuy then return end
+    -- 0.45.9 hunt mode: once a deal is on the button, stop searching so the AH's message allowance is free for your
+    -- Buy and Confirm. One check-search every c.hunt seconds (default 3) to see whether the deal is still there.
+    if deal then
+      SN.huntT = SN.huntT or GetTime()
+      if GetTime() - SN.huntT < (c.hunt or 3) then return end
+      SN.huntT = GetTime()
+    else
+      SN.huntT = nil
+    end
     if ns.search and ns.search.pending and GetTime() - (ns.search.time or 0) < 3 then return end
     if GetTime() - lastAuto < (c.every or 0.5) then return end
     if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then return end

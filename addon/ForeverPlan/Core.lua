@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.44.1"
+local VERSION = "0.44.2"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6389,6 +6389,139 @@ do
 end
 function ForeverPlan_RepostNext() ns.Press("repost") end
 
+---------------------------------------------------------------- Trader window (0.44.2): watch one item, stay on top
+-- Re-searches the item every few seconds while this window and the AH are open (every result goes on the tape,
+-- /fp tape), and tells you when another seller is cheaper than your cheapest listing. One press posts a lot at the
+-- cheapest other price (matching it: the newest listing at a price sells first) unless that is below your floor.
+-- Default item: Flask of Distilled Wisdom. /fp trade [item id] | floor 23g | lot 1 | every 2 | sound on/off
+do
+  local TR = { last = {} }
+  ns.TR = TR
+  function TR.Cfg()
+    DB.trade = DB.trade or {}
+    local c = DB.trade
+    c.id = c.id or 13511; c.every = c.every or 2; c.lot = c.lot or 1; c.floors = c.floors or { [13511] = 230000 }
+    if c.sound == nil then c.sound = true end
+    if c.auto == nil then c.auto = true end
+    return c
+  end
+  function TR.Floor(id) return TR.Cfg().floors[id] end
+  -- the picture from the newest price list
+  function TR.Eval(id)
+    local s = Fresh(id, 30, true)
+    if not (s and s.rows) then return nil end
+    local e = { age = GetTime() - s.time, s = s, mine = 0, myBest = nil, myPos = nil, other = nil, otherQ = 0, total = 0 }
+    for i, r in ipairs(s.rows) do
+      e.total = e.total + (r.qty or 0)
+      local own = r.own or 0
+      if own > 0 then
+        e.mine = e.mine + own
+        if not e.myBest then e.myBest, e.myPos = r.unit, i end
+      end
+      if Others(r) > 0 and not e.other then e.other, e.otherQ = r.unit, Others(r) end
+    end
+    -- units ahead of your first listing (the queue in front of you)
+    e.ahead = 0
+    if e.myPos then for i = 1, e.myPos - 1 do e.ahead = e.ahead + (s.rows[i].qty or 0) end end
+    e.under = e.other and e.myBest and e.other < e.myBest
+    return e
+  end
+  function TR.Decide()
+    local c = TR.Cfg()
+    local id = c.id
+    local nm = ItemName(id)
+    local fl = TR.Floor(id)
+    local head = ("|cffffd100%s|r  floor %s  lot %d  refresh %gs%s"):format(nm, fl and money(fl) or "none", c.lot, c.every, c.auto and "" or " (auto off)")
+    if not ns.ahOpen then return { label = "(AH closed)", text = head .. "\nOpen the auction house." } end
+    local pc = ns.postConfirm
+    if pc then
+      return { label = "Confirm post", text = head .. "\nThe game asked to confirm the post.",
+        run = function()
+          ns.postConfirm = nil
+          if pc.c then call(C_AuctionHouse.ConfirmPostCommodity, pc.loc, pc.dur, pc.qty, pc.price)
+          else call(C_AuctionHouse.ConfirmPostItem, pc.loc, pc.dur, pc.qty, nil, pc.price) end
+        end }
+    end
+    local e = TR.Eval(id)
+    if not e then
+      if Searching(id) then return { label = "Searching...", text = head } end
+      return { label = "Search " .. nm, text = head, run = function() DoSearch(id) end }
+    end
+    local inBags = ItemCount(id)
+    local L = { head }
+    L[#L + 1] = ("Cheapest other: %s (%d units)   You: %s%s   Listed: %d   In bags: %d   (%.0fs ago)"):format(
+      e.other and money(e.other) or "none", e.otherQ, e.myBest and money(e.myBest) or "nothing listed",
+      e.myBest and (" x%d, %d units ahead of you"):format(e.mine, e.ahead) or "", e.total, inBags, e.age)
+    -- what to post at: match the cheapest other listing
+    local target = e.other
+    local status
+    if e.myBest and not e.under then
+      status = ("|cff66ff66On top|r at %s."):format(money(e.myBest))
+    elseif e.under then
+      status = ("|cffff5555Undercut|r: %s is %s below you."):format(money(e.other), money(e.myBest - e.other))
+    else
+      status = "|cffffaa00You have nothing listed.|r"
+    end
+    L[#L + 1] = status
+    local text = table.concat(L, "\n")
+    if not target then return { label = "Re-search", text = text .. "\nNobody else is selling.", run = function() DoSearch(id) end } end
+    if e.myBest and not e.under then return { label = "Re-search (on top)", text = text, run = function() DoSearch(id) end } end
+    if fl and target < fl then
+      return { label = ("Hold: %s is below floor"):format(money(target)), text = text .. ("\nFloor %s: not posting below it."):format(money(fl)), run = function() DoSearch(id) end }
+    end
+    local bag, slot, info = FindInBags(id)
+    if not bag then return { label = "(none in bags)", text = text .. "\nNothing in your bags to post.", run = function() DoSearch(id) end } end
+    local q = math.min(c.lot, inBags)
+    return { label = ("Post %d @ %s"):format(q, money(target)), text = text,
+      run = function()
+        e.s.stale = true
+        PostNow({ duration = 1 }, id, bag, slot, info, q, math.floor(target))
+        Log(("trade: post %d x%d @%d (other %d, mine %s)"):format(id, q, target, e.other or 0, tostring(e.myBest)))
+      end }
+  end
+  table.insert(ORDER, "trade")
+  WIN_NAME.trade = "Trader"
+  DEFAULT_POS.trade = { "CENTER", "CENTER", 360, -140 }
+  BINDING_NAME_FOREVERPLAN_TRADE = "Trader: post on top / re-search"
+  local w = MakeWin("trade", function(st) return TR.Decide(st) end, "ForeverPlanTradeButton")
+  w.f:SetSize(470, 170)
+  if w.f.SetBackdropColor then w.f:SetBackdropColor(0.03, 0.08, 0.04, 0.92) end
+  w.skipBtn:Hide()
+  TR.w = w
+  -- auto-refresh + undercut alert
+  local lastSearch, lastAlert = 0, nil
+  C_Timer.NewTicker(0.25, function()
+    if not (DB and ns.ahOpen and w.f:IsShown()) or ns.ahNeutral then return end
+    local c = TR.Cfg()
+    if ns.pc or ns.quote or ns.quotePending or ns.pendingBuy or ns.scanning or ns.postConfirm then return end
+    if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
+    local e = TR.Eval(c.id)
+    if e and e.under and c.sound then
+      local key = tostring(e.other) .. ":" .. tostring(e.myBest)
+      if key ~= lastAlert then lastAlert = key; PlaySound(8959); Log(("trade: undercut %d by %d (mine %d)"):format(c.id, e.other, e.myBest)) end
+    elseif e and not e.under then lastAlert = nil end
+    if c.auto and GetTime() - lastSearch >= c.every and not (ns.search and ns.search.pending and GetTime() - ns.search.time < 5) then
+      lastSearch = GetTime()
+      pcall(DoSearch, c.id)
+    end
+  end)
+  function TR.Command(arg)
+    local c = TR.Cfg()
+    local k, v = (arg or ""):match("^(%S*)%s*(.-)$")
+    if tonumber(k) then c.id = tonumber(k)
+    elseif k == "floor" then local g = tonumber((v or ""):match("^([%d%.]+)")); if g then c.floors[c.id] = math.floor(g * 10000) else c.floors[c.id] = nil end
+    elseif k == "lot" then c.lot = math.max(1, tonumber(v) or 1)
+    elseif k == "every" then c.every = math.max(0.5, tonumber(v) or 2)
+    elseif k == "sound" then c.sound = v ~= "off"
+    elseif k == "auto" then c.auto = v ~= "off"
+    elseif k ~= "" and k ~= "show" then P("/fp trade [itemID] | floor 23g | lot 1 | every 2 | sound on/off | auto on/off") return end
+    ns.ShowWin("trade", true)
+    P(("trader: %s, floor %s, lot %d, refresh %gs, sound %s, auto %s"):format(ItemName(c.id), TR.Floor(c.id) and money(TR.Floor(c.id)) or "none", c.lot, c.every, c.sound and "on" or "off", c.auto and "on" or "off"))
+    ns.Refresh()
+  end
+end
+function ForeverPlan_TradeNext() ns.Press("trade") end
+
 ---------------------------------------------------------------- VuhDo only in dungeons and raids (0.34)
 -- auto: VuhDo's frames show inside a dungeon or raid and hide everywhere else; on/off force it. Uses VuhDo's own
 -- /vd show|hide. The game forbids showing or hiding these frames in combat, so a switch waits for combat to end.
@@ -9372,7 +9505,7 @@ end
 -- Bright = open, grey = closed. /fp bar shows or hides the bar itself.
 do
   local SHORT = { plan = "Work", proj = "Project", sweep = "Deals", rep = "Rep", herbs = "Herbs", prod = "Products",
-                  writs = "Writs", flips = "Flips", gear = "Gear", repost = "Repost", favplan = "Favor", pats = "Patterns", build = "Builder", watch = "Watch", fish = "Fish" }
+                  writs = "Writs", flips = "Flips", gear = "Gear", repost = "Repost", trade = "Trade", favplan = "Favor", pats = "Patterns", build = "Builder", watch = "Watch", fish = "Fish" }
   local bar = CreateFrame("Frame", "ForeverPlanLauncher", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
   bar:SetFrameStrata("MEDIUM")
   if bar.SetBackdrop then
@@ -10131,6 +10264,7 @@ SlashCmdList.FOREVERPLAN = function(msg)
     P(("auction house: %s (zone %s / %s)%s"):format(ns.ahNeutral and "NEUTRAL, kept separate" or "faction", GetZoneText() or "?",
       GetSubZoneText() or "?", ns.ahOpen and "" or "; open the AH to apply"))
   elseif verb == "repost" then ns.RP.Command(arg)
+  elseif verb == "trade" or verb == "trader" then ns.TR.Command(arg)
   elseif verb == "vuhdo" or verb == "vd" then ns.VD.Command(arg)
   elseif verb == "clog" or verb == "combatlog" then ns.CL.Command(arg)
   elseif verb == "tape" then ns.TapeCommand(arg)

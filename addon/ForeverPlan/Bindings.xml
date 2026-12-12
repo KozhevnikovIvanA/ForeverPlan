@@ -20,4 +20,7 @@
   <Binding name="FOREVERPLAN_SNIPE" category="ADDONS">
     ForeverPlan_Snipe()
   </Binding>
+  <Binding name="FOREVERPLAN_TRADE" category="ADDONS">
+    ForeverPlan_TradeNext()
+  </Binding>
 </Bindings>

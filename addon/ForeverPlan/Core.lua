@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.46.8"
+local VERSION = "0.46.10"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -896,6 +896,7 @@ local function SaveSample(id, kind, rows)
   if not okT then Log("tape: " .. tostring(errT)) end
   if ns.SN and ns.SN.Note then pcall(ns.SN.Note, id, rows) end
   if ns.SN and ns.SN.OwnWatch then pcall(ns.SN.OwnWatch, id, rows) end
+  if ns.SN and ns.SN.DumpWatch then pcall(ns.SN.DumpWatch, id, rows) end
   local r = {}
   for i = 1, math.min(#rows, 15) do
     local x = rows[i]
@@ -907,7 +908,7 @@ end
 local function DoSearch(id)
   local key = C_AuctionHouse.MakeItemKey(id)
   local po = (Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0
-  ns.search = { itemID = id, pending = true, time = GetTime(), rows = {} }
+  ns.search = { itemID = id, pending = true, time = GetTime(), tp = (GetTimePreciseSec and GetTimePreciseSec()) or GetTime(), rows = {} }
   local ok = call(C_AuctionHouse.SendSearchQuery, key, { { sortOrder = po, reverseSort = false } }, true)
   if not ok then ns.search = nil end
   ns.Refresh()
@@ -9226,7 +9227,98 @@ do
     end
   end
   -- refresh the price list 4, 6 and 8 s after any bait or ladder post: the sellers' dumps land 5-8 s after it
+  -- 0.46.9: precise timing of the rival's behaviour, in ms (GetTimePreciseSec):
+  --   post press -> auction created -> "A buyer has been found" (their buy)  -> cheap stock seen in our next search
+  local function Now() return (GetTimePreciseSec and GetTimePreciseSec()) or GetTime() end
+  SN.Now = Now
+  SN.pt = {}
+  local function PTLog(rec)
+    DB.pt = DB.pt or {}
+    rec.at = time()
+    table.insert(DB.pt, rec)
+    while #DB.pt > 1000 do table.remove(DB.pt, 1) end
+  end
+  do
+    local pf = CreateFrame("Frame")
+    pf:RegisterEvent("CHAT_MSG_SYSTEM")
+    pcall(pf.RegisterEvent, pf, "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION")
+    pcall(pf.RegisterEvent, pf, "AUCTION_HOUSE_SHOW_NOTIFICATION")
+    local pat
+    local function Sold(x, t, how)
+      x.ts = t
+      local fromC = x.tc and math.floor((t - x.tc) * 1000 + 0.5)
+      local fromP = math.floor((t - x.tp) * 1000 + 0.5)
+      Log(("precise: %d @%d BOUGHT %s ms after created (%d ms after press; created took %s ms) [%s]"):format(x.id, x.p, tostring(fromC), fromP,
+        x.tc and tostring(math.floor((x.tc - x.tp) * 1000 + 0.5)) or "?", how))
+      P(("|cffffcc66%s @ %s bought %s ms after it went up|r"):format(x.name or "?", money(x.p), tostring(fromC or fromP)))
+      SN.lastSale = { t = t, p = x.p, id = x.id }
+      PTLog({ k = "sold", id = x.id, p = x.p, created = x.tc and math.floor((x.tc - x.tp) * 1000 + 0.5), life = fromC, press = fromP, how = how })
+    end
+    pf:SetScript("OnEvent", function(_, e, msg, a2, a3)
+      if not DB then return end
+      if e ~= "CHAT_MSG_SYSTEM" then
+        local t = Now()
+        SN.ntfN = (SN.ntfN or 0) + 1
+        if SN.ntfN <= 40 then Log(("precise: %s %s | %s | %s"):format(e, tostring(msg), tostring(a2), tostring(a3))) end
+        -- formatted notification: (notification, text, auctionID)
+        local aid = (e == "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION") and tonumber(a3) or nil
+        if aid then
+          for i = #SN.pt, 1, -1 do
+            local x = SN.pt[i]
+            if x.aid == aid and not x.ts then
+              if type(a2) == "string" and (a2:find("buyer") or (Enum and Enum.AuctionHouseNotification and msg == Enum.AuctionHouseNotification.AuctionSold)) then Sold(x, t, "notification") end
+              return
+            end
+          end
+        end
+        return
+      end
+      if type(msg) ~= "string" then return end
+      if msg:find("buyer") then Log("precise: system msg: " .. msg) end
+      if not pat then
+        local f = ERR_AUCTION_SOLD_S or "A buyer has been found for your auction of %s."
+        local e = f:gsub("([%(%)%.%+%-%*%?%[%]%^%$])", "%%%1")
+        e = e:gsub("%%s", "(.+)")
+        pat = "^" .. e .. "$"
+      end
+      local name = msg:match(pat)
+      if not name then return end
+      local t = Now()
+      -- newest open post of that item sells first (LIFO at the same price)
+      local best
+      for i = #SN.pt, 1, -1 do
+        local x = SN.pt[i]
+        if not x.ts and x.name == name and t - x.tp < 120 then best = x break end
+      end
+      if not best then Log("precise: sold message for " .. name .. " (no open post)") return end
+      Sold(best, t, "chat")
+    end)
+  end
+  function SN.PTCreated(aid)
+    for i = #SN.pt, 1, -1 do
+      local x = SN.pt[i]
+      if not x.tc then x.tc = Now(); x.aid = aid; return x end
+    end
+  end
+  -- cheap units from other sellers that appear after a bait sale: when do we first see them?
+  function SN.DumpWatch(id, rows)
+    local ls = SN.lastSale
+    if not ls or ls.id ~= id then return end
+    local t = Now()
+    if t - ls.t > 60 then SN.lastSale = nil return end
+    local q = 0
+    for _, r in ipairs(rows) do if r.unit <= ls.p and (r.qty or 0) > (r.own or 0) then q = q + (r.qty - (r.own or 0)) end end
+    local st = ns.search and ns.search.tp
+    if q > (ls.q or 0) then
+      Log(("precise: dump seen %d units <= %d, %d ms after the bait sale (search sent %s ms after the sale)"):format(q - (ls.q or 0), ls.p,
+        math.floor((t - ls.t) * 1000 + 0.5), st and tostring(math.floor((st - ls.t) * 1000 + 0.5)) or "?"))
+      PTLog({ k = "dump", id = id, p = ls.p, q = q - (ls.q or 0), after = math.floor((t - ls.t) * 1000 + 0.5), sent = st and math.floor((st - ls.t) * 1000 + 0.5) })
+    end
+    ls.q = math.max(ls.q or 0, q)
+  end
   function SN.AfterPost(id, p, isBait)
+    table.insert(SN.pt, { id = id, p = p, tp = Now(), name = ItemName(id), bait = isBait })
+    while #SN.pt > 50 do table.remove(SN.pt, 1) end
     SN.holdUntil = GetTime() + 1.5   -- 0.46.2: no Snipe searches right after a post, so the post isn't dropped
     if isBait then SN.cb = { id = id, p = p, t = GetTime(), money = GetMoney() } end
     for _, d in ipairs({ 4, 6, 8 }) do
@@ -9246,6 +9338,7 @@ do
     ef:SetScript("OnEvent", function(_, e, a1)
       local cb = SN.cb
       -- 0.46.5: the created event carries the new auction's ID: no owned-list lookup needed
+      if e == "AUCTION_HOUSE_AUCTION_CREATED" then pcall(SN.PTCreated, a1) end
       if cb and e == "AUCTION_HOUSE_AUCTION_CREATED" and type(a1) == "number" and not cb.aid then
         cb.aid = a1; cb.aidT = GetTime(); Log(("snipe: bait %d @%d auction id %d from created event (%.1fs)"):format(cb.id, cb.p, a1, GetTime() - cb.t)); ns.Refresh()
       end

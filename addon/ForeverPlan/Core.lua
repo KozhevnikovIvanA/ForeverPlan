@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.49.1"
+local VERSION = "0.49.2"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -4781,6 +4781,8 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
     end)
   elseif e == "OWNED_AUCTIONS_UPDATED" then pcall(SaveOwned); ns.Refresh()
   elseif e == "AUCTION_HOUSE_AUCTION_CREATED" then
+    -- 0.49.2: no owned-list query after a bait in the Snipe cycle: it is one more AH message right when the race starts
+    if ns.SN and ns.SN.Cfg and ns.SN.Cfg().cycle and ns.ahOpen and WIN and WIN.snipe and WIN.snipe.f:IsShown() then return end
     C_Timer.After(1, function()
       local po = (Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0
       pcall(C_AuctionHouse.QueryOwnedAuctions, { { sortOrder = po, reverseSort = false } })
@@ -9401,7 +9403,7 @@ do
   function SN.CycStart(id, p)
     SN.CycEnd()
     local c = SN.Cfg()
-    local arms = c.arms or { 3, 10, 20 }
+    local arms = c.arms or { 10, 20, 30 }
     SN.cycN = (SN.cycN or 0) + 1
     SN.cyc = { n = SN.cycN, arm = arms[math.random(#arms)], tG = GetTime(), id = id, p = p, prevQ = nil }
   end
@@ -9410,7 +9412,7 @@ do
   function SN.CycLeft()
     local c, now, cy = SN.Cfg(), GetTime(), SN.cyc
     if not cy then
-      local l = (c.minGap or 3) - (now - (SN.lastBaitT or 0))
+      local l = (c.minGap or 8) - (now - (SN.lastBaitT or 0))
       return l > 0 and l or nil
     end
     local l
@@ -9420,7 +9422,7 @@ do
     else
       l = (c.maxWait or 40) - (now - cy.tG)
     end
-    l = math.max(l, (c.minGap or 3) - (now - (SN.lastBaitT or 0)))
+    l = math.max(l, (c.minGap or 8) - (now - (SN.lastBaitT or 0)))
     return l > 0 and l or nil
   end
   function SN.CycReady() return SN.CycLeft() == nil end

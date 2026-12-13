@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.49.0"
+local VERSION = "0.49.1"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -9390,11 +9390,12 @@ do
     SN.cyc = nil
     local rec = { at = time(), arm = cy.arm, sold = cy.soldAt and math.floor(cy.soldAt * 1000 + 0.5), dumpQ = cy.dumpQ or 0,
                   dumpAt = cy.dumpAt and math.floor(cy.dumpAt * 1000 + 0.5), bought = cy.bought or 0, lost = cy.lost or 0,
-                  dur = math.floor((GetTime() - cy.tG) * 10 + 0.5) / 10, buys = cy.buys or 0 }
+                  dur = math.floor((GetTime() - cy.tG) * 10 + 0.5) / 10, buys = cy.buys or 0,
+                  gap = cy.gap and math.floor(cy.gap * 100 + 0.5) / 100 }
     DB.cycles = DB.cycles or {}
     table.insert(DB.cycles, rec)
     while #DB.cycles > 3000 do table.remove(DB.cycles, 1) end
-    Log(("cycle #%d arm %ss: dur %.1fs, bait sold %s, dump %d units (first +%s ms), bought %d in %d buys, lost %d"):format(cy.n, tostring(cy.arm), rec.dur,
+    Log(("cycle #%d arm %ss (max tick gap %.2fs): dur %.1fs, bait sold %s, dump %d units (first +%s ms), bought %d in %d buys, lost %d"):format(cy.n, tostring(cy.arm), cy.gap or 0, rec.dur,
       rec.sold and (rec.sold .. " ms") or "no", rec.dumpQ, tostring(rec.dumpAt), rec.bought, rec.buys, rec.lost))
   end
   function SN.CycStart(id, p)
@@ -9428,7 +9429,7 @@ do
     local from = time() - (sinceMin or 600) * 60
     local A = {}
     for _, r in ipairs(L) do
-      if r.at >= from then
+      if r.at >= from and r.gap and r.gap <= 1 then
         local a = A[r.arm or "?"] or { n = 0, sold = 0, dump = 0, dumpQ = 0, bought = 0, won = 0, lost = 0, dur = 0 }
         A[r.arm or "?"] = a
         a.n = a.n + 1; a.dur = a.dur + (r.dur or 0)
@@ -9727,6 +9728,9 @@ do
     local ws = SN.wst
     ws.ticks = ws.ticks + 1
     local now = GetTime()
+    -- 0.49.1: longest pause between ticks in this cycle (cycles with gaps are left out of the comparison)
+    if SN.cyc and ws.lastTick then local g = now - ws.lastTick; if g > (SN.cyc.gap or 0) then SN.cyc.gap = g end end
+    ws.lastTick = now
     if ws.ticks == 1 then P("|cff33ff33wheel: scroll ticks are reaching the addon|r"); Log("wheel: first tick") end
     if now - (ws.last or 0) < 0.05 then return end   -- one action per 50 ms at most
     local okD, d = pcall(SN.Decide)

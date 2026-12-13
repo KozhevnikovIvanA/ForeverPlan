@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.53.0"
+local VERSION = "0.53.1"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8658,7 +8658,9 @@ do
         if canc and SN.cancelDone then SN.cancelDone[p] = nil end
         for _ = 1, gone do table.insert(DB.baitLife, { t = time(), id = id, p = p, life = life, posted = x.post ~= nil, cancel = canc or nil }) end
         while #DB.baitLife > 3000 do table.remove(DB.baitLife, 1) end
-        Log(("snipe: your %d @%d gone after %ds (x%d)%s"):format(id, p, life, gone, canc and " (your cancel)" or ""))
+        local lifeMs = SN.lastPostG and SN.lastPostG.p == p and math.floor((GetTime() - SN.lastPostG.t) * 1000 + 0.5) or nil
+        Log(("snipe: your %d @%d gone after %ds (x%d, %d left%s)%s"):format(id, p, life, gone, nowQ,
+          lifeMs and (", %d ms after the post"):format(lifeMs) or "", canc and " (your cancel)" or ""))
         if SN.cb and SN.cb.id == id and SN.cb.p == p and not SN.cb.sent then
           Log(("snipe: bait %d @%d bought before cancel (%.1fs up)"):format(id, p, GetTime() - SN.cb.t)); SN.cb = nil
         end
@@ -9168,6 +9170,10 @@ do
       elseif a == "experiment" then c.experiment = b == "on"
       elseif a == "arms" then local t = {}; for x in b:gmatch("[^,]+") do local y = tonumber(x); if y then t[#t + 1] = y end end; if #t > 0 then c.arms = t end
       elseif a == "maxwait" and v then c.maxWait = v
+      elseif a == "qty" then
+        local t = {}; for x in b:gmatch("[^,]+") do local y = tonumber(x); if y and y >= 1 then t[#t + 1] = math.floor(y) end end
+        if #t == 1 then c.baitQ = t[1]; c.baitQs = nil elseif #t > 1 then c.baitQs = t; c.baitQ = nil end
+        P("snipe bait size: " .. (c.baitQs and (table.concat(c.baitQs, "/") .. " at random") or tostring(c.baitQ or 1)))
       elseif a == "key" then c.tickKey = (b ~= "off") and b:upper() or nil; SN.wheelOn = nil; pcall(ClearOverrideBindings, _G.ForeverPlanSnipeWheel)
       elseif a == "cap" and v then c.fbCap = (v > 0) and math.floor(v * 10000 + 0.5) or nil end
       P(("snipe cycle %s: bait every %ds, %s, search every %.2fs for %ds after; start+confirm %s (list <= %.1fs old)"):format(c.cycle and "ON" or "off",
@@ -9469,11 +9475,11 @@ do
     local rec = { at = time(), arm = cy.arm, sold = cy.soldAt and math.floor(cy.soldAt * 1000 + 0.5), dumpQ = cy.dumpQ or 0,
                   dumpAt = cy.dumpAt and math.floor(cy.dumpAt * 1000 + 0.5), bought = cy.bought or 0, lost = cy.lost or 0,
                   dur = math.floor((GetTime() - cy.tG) * 10 + 0.5) / 10, buys = cy.buys or 0,
-                  gap = cy.gap and math.floor(cy.gap * 100 + 0.5) / 100 }
+                  gap = cy.gap and math.floor(cy.gap * 100 + 0.5) / 100, q = cy.q }
     DB.cycles = DB.cycles or {}
     table.insert(DB.cycles, rec)
     while #DB.cycles > 3000 do table.remove(DB.cycles, 1) end
-    Log(("cycle #%d arm %ss (max tick gap %.2fs): dur %.1fs, bait sold %s, dump %d units (first +%s ms), bought %d in %d buys, lost %d"):format(cy.n, tostring(cy.arm), cy.gap or 0, rec.dur,
+    Log(("cycle #%d bait x%d arm %ss (max tick gap %.2fs): dur %.1fs, bait sold %s, dump %d units (first +%s ms), bought %d in %d buys, lost %d"):format(cy.n, cy.q or 1, tostring(cy.arm), cy.gap or 0, rec.dur,
       rec.sold and (rec.sold .. " ms") or "no", rec.dumpQ, tostring(rec.dumpAt), rec.bought, rec.buys, rec.lost))
   end
   function SN.CycStart(id, p)
@@ -9482,7 +9488,7 @@ do
     -- 0.49.4: fixed 10 s wait after the last deal/sale (the experiment arms only apply with c.experiment = true)
     local arms = (c.experiment and c.arms) or { c.baitWait or 10 }
     SN.cycN = (SN.cycN or 0) + 1
-    SN.cyc = { n = SN.cycN, arm = arms[math.random(#arms)], tG = GetTime(), id = id, p = p, prevQ = nil }
+    SN.cyc = { n = SN.cycN, arm = arms[math.random(#arms)], tG = GetTime(), id = id, p = p, prevQ = nil, q = SN.lastBaitQ or 1 }
   end
   -- seconds until the next bait may go up (nil = now). Quiet point = when the bait sold or the last deal vanished,
   -- whichever is later; a bait nobody buys is replaced after c.maxWait s. Never closer than c.minGap s.
@@ -9500,6 +9506,9 @@ do
       l = (c.maxWait or 40) - (now - cy.tG)
     end
     l = math.max(l, (c.minGap or 8) - (now - (SN.lastBaitT or 0)))
+    -- 0.53.1: a bigger bait isn't replaced while some of it is still up (until c.maxWait)
+    local own = SN.own and SN.own[cy.id] and SN.own[cy.id][cy.p]
+    if own and own.q and own.q > 0 and now - cy.tG < (c.maxWait or 40) then l = math.max(l, 0.5) end
     return l > 0 and l or nil
   end
   function SN.CycReady() return SN.CycLeft() == nil end
@@ -9738,8 +9747,16 @@ do
     local h = SN.Focus()
     local bag, slot, info = FindInBags(h.id)
     if not bag then P("snipe bait: none in bags") return end
-    PostNow({ duration = 1 }, h.id, bag, slot, info, 1, p)
-    Log(("snipe: bait post %d x1 @%d (ceiling %d)"):format(h.id, p, SN.Cap(h)))
+    -- 0.53.1: bait size experiment: c.baitQs = {1,2,3} picks one at random per bait (or c.baitQ fixed). The buyer bot
+    -- may take one unit per pass; the units left keep the cheap price on the list (and in sellers' price fields) longer.
+    local cq = SN.Cfg()
+    local q = cq.baitQ or 1
+    if cq.baitQs and #cq.baitQs > 0 then q = cq.baitQs[math.random(#cq.baitQs)] end
+    q = math.max(1, math.min(q, GetItemCount(h.id) or 1))
+    PostNow({ duration = 1 }, h.id, bag, slot, info, q, p)
+    SN.lastBaitQ = q
+    SN.lastPostG = { t = GetTime(), p = p, q = q }
+    Log(("snipe: bait post %d x%d @%d (ceiling %d)"):format(h.id, q, p, SN.Cap(h)))
     if ns.postConfirm then SN.cbPend = { id = h.id, p = p } else SN.AfterPost(h.id, p, true) end
     local c = SN.Cfg(); c.baits = c.baits or {}
     table.insert(c.baits, { t = time(), id = h.id, p = p, base = SN.Baseline(h.id) or SN.Cap(h), dep = (ns.DepUnit and ns.DepUnit(h.id)) or 0 })

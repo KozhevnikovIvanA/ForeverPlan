@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.50.3"
+local VERSION = "0.51.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8726,7 +8726,13 @@ do
     return h.per
   end
   function SN.Target(h) local c = SN.Cfg(); return c.target[h.id] or SN.Per(h) * c.batch end
-  function SN.Need(h) return math.max(0, SN.Target(h) - ns.WT.Held(h.id)) end
+  -- 0.51.0: cheap units past the target are still worth buying (resell at the market price): keep buying up to
+  -- c.extra units over the target, only at or under the limit, and never below c.reserve copper in the bag
+  function SN.Need(h) return math.max(0, SN.Target(h) + (SN.Cfg().extra or 1000) - ns.WT.Held(h.id)) end
+  function SN.Afford(unit)
+    if not unit or unit <= 0 then return 1e9 end
+    return math.max(0, math.floor((GetMoney() - (SN.Cfg().reserve or 1000000)) / unit))
+  end
   -- leave 1 cheap unit up as bait (per herb, set in the window)
   function SN.Leave(h) local v = SN.Cfg().leave[h.id]; if v == nil then return h.leave end return v end
   local function Look(h)
@@ -8907,8 +8913,9 @@ do
       local c = SN.Cfg()
       local fresh = (c.optimistic ~= false) and 30 or FRESH
       if l and lim and l.age <= fresh and l.q - keep > 0 then
-        local n = math.min(l.q - keep, need)
+        local n = math.min(l.q - keep, need, SN.Afford(lim))
         if (c.maxPer or 0) > 0 then n = math.min(n, c.maxPer) end
+        if n < 1 then return end
         return h, n, lim
       end
     end
@@ -9104,8 +9111,11 @@ do
       elseif a == "qtest" then c.probe = true; SN.pr = SN.pr or {}; SN.pr.qtest = true; P("probe: next tick quotes 5 and the one after confirms 1")
       elseif a == "stats" then pcall(SN.ProbeSum, true)
       elseif a == "debug" then c.probeDebug = b ~= "off"
-      elseif a == "cancel" then c.probeCancel = b == "on" end
+      elseif a == "cancel" then c.probeCancel = b == "on"
+      elseif a == "extra" and v and v >= 0 then c.extra = math.floor(v)
+      elseif a == "reserve" and v and v >= 0 then c.reserve = math.floor(v * 10000) end
       P(("snipe probe %s: %d units per check, a search every %gs while the wheel ticks"):format(c.probe and "ON" or "off", c.probeN or 50, c.probeSearch or 5))
+      Log(("ARM probe %s n=%d search=%g every=%g fast=%g"):format(c.probe and "on" or "off", c.probeN or 50, c.probeSearch or 5, c.every or 0.5, c.fast or 0.6))
       return
     elseif verb == "cycle" then
       if rest == "on" or rest == "off" then c.cycle = rest == "on" end
@@ -9786,7 +9796,12 @@ do
     if not pr or pr.id ~= h.id then pr = { id = h.id, qtest = pr and pr.qtest }; SN.pr = pr end
     local kind, n = "probe", c.probeN or 50
     if pr.qtest then kind, n = "qtest", 5; pr.qtest = nil
+    elseif pr.big then kind, n = "big", pr.big; pr.big = nil
     elseif pr.req then kind, n = "req", pr.req; pr.req = nil end
+    if kind == "big" or kind == "req" then
+      n = math.min(n, SN.Need(h), SN.Afford(lim))
+      if n < 1 then return false end
+    end
     local busy
     if ns.search and ns.search.pending then busy = "search in flight" end
     if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then busy = (busy and busy .. ", " or "") .. "AH busy" end
@@ -9813,8 +9828,19 @@ do
       return
     end
     if unit <= q.maxUnit then
+      local h0 = SN.Focus()
+      local fit = math.min(SN.Need(h0), SN.Afford(q.maxUnit))
+      if fit < q.qty then
+        -- can't take the whole quote (gold or target): ask again for what fits
+        if fit >= 1 then pr.req = fit end
+        Log(("probe %s HIT %d but only %d fit (gold/target): re-asking"):format(q.probe, q.qty, fit))
+        return
+      end
       ns.quote = { itemID = q.itemID, qty = q.qty, unit = unit, total = total }
       ps.hit = ps.hit + 1; SN.lastDealT = GetTime()
+      -- 0.51.0: every unit in the quote was a dumped one: the dump is bigger than we asked for. Ask 4x next time.
+      local bpH = (c.bait and c.bait[q.itemID]) or q.maxUnit
+      if unit <= bpH and q.qty >= 10 then pr.big = q.qty * 4 end
       Log(("probe %s HIT: %d for %d (%d each, limit %d) in %d ms%s"):format(q.probe, q.qty, total, unit, q.maxUnit, ms, q.busy and " busy" or ""))
       pcall(SN.ProbeSum)
       return
@@ -9827,6 +9853,17 @@ do
       Log(("probe req MISS: %d at %d each (limit %d) in %d ms%s"):format(q.qty, unit, q.maxUnit, ms, q.busy and " busy" or ""))
       pr.base = pr.last
       pcall(SN.ProbeSum)
+      return
+    end
+    if q.probe == "big" then
+      -- a big ask that wasn't all cheap: the drop against the usual floor still sizes the cheap part
+      local bpB = (c.bait and c.bait[q.itemID]) or q.maxUnit
+      if pr.base and pr.n then
+        local f = pr.base / pr.n
+        local k = math.floor((q.qty * f - total) / (f - bpB) + 0.5)
+        if k >= 1 then pr.req = math.min(k, q.qty - 1) end
+        Log(("probe big MISS: %d at %d each, ~%d cheap left"):format(q.qty, unit, math.max(0, k)))
+      end
       return
     end
     pr.last = total

@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.51.0"
+local VERSION = "0.52.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -894,6 +894,7 @@ local function SaveSample(id, kind, rows)
   pcall(SaveHistory, id, rows)
   local okT, errT = pcall(ns.TapeRecord, id, rows)
   if not okT then Log("tape: " .. tostring(errT)) end
+  if ns.MT and ns.MT.Record then local okM, errM = pcall(ns.MT.Record, id, rows); if not okM then Log("meter: " .. tostring(errM)) end end
   if ns.SN and ns.SN.Note then pcall(ns.SN.Note, id, rows) end
   if ns.SN and ns.SN.OwnWatch then pcall(ns.SN.OwnWatch, id, rows) end
   if ns.SN and ns.SN.DumpWatch then pcall(ns.SN.DumpWatch, id, rows) end
@@ -10900,12 +10901,215 @@ do
     end)
   end
 end
+---------------------------------------------------------------- Market meter (0.52.0): what really trades, every few seconds
+-- Each watched item is searched about every c.every seconds (round robin). Every new price ladder is compared with
+-- the previous one (your own units left out):
+--   SOLD      units gone from the cheap end: a buyer always takes the cheapest units first, so levels emptied from
+--             the bottom up, plus the partly emptied level where the buyer stopped, are sales
+--   CANCELLED units gone anywhere above that (a seller cancelling, or an auction running out)
+--   LISTED    new units at any price
+--   RELIST    a cancel and a new listing of the same quantity in the same step (an undercutter moving his stack)
+-- Levels above the deepest price both ladders reached are skipped, so a partly loaded list isn't read as sales.
+-- DB.meter.ev[id] keeps every step with something in it: "t|S p:q,..|L p:q,..|C p:q,..|R pa>pb:q,.." (7 days).
+do
+  local MT = { last = {}, lastT = {}, ev = {}, feed = {}, rot = 0, lastSearch = 0 }
+  ns.MT = MT
+  local gtB, epB
+  local function Now() if not gtB then gtB, epB = GetTime(), time() end return epB + (GetTime() - gtB) end
+  function MT.Cfg()
+    DB.meter = DB.meter or {}
+    local c = DB.meter
+    c.ids = c.ids or { 279990, 279959 }   -- Alchemy Laboratory, Loom
+    c.every = c.every or 3
+    c.ev = c.ev or {}
+    return c
+  end
+  local function Watched(id) for _, x in ipairs(MT.Cfg().ids) do if x == id then return true end end end
+  local function G(c) return ("%.2fg"):format((c or 0) / 10000) end
+  function MT.Record(id, rows)
+    if not DB or ns.ahNeutral or not Watched(id) or #rows == 0 then return end
+    local now = Now()
+    local cur, curMax = {}, 0
+    for _, x in ipairs(rows) do
+      local p = math.floor(x.unit or 0)
+      local q = math.max(0, (x.qty or 0) - (x.own or 0))
+      local c = cur[p] or { q = 0, who = nil }
+      c.q = c.q + q
+      if type(x.owners) == "table" and #x.owners == 1 and (x.own or 0) == 0 then c.who = tostring(x.owners[1]) end
+      cur[p] = c
+      if p > curMax then curMax = p end
+    end
+    local prev = MT.last[id]
+    local gap = now - (MT.lastT[id] or 0)
+    MT.last[id], MT.lastT[id] = cur, now
+    MT.snap = MT.snap or {}; MT.snap[id] = { t = now, cur = cur }
+    if not prev or gap > 20 then return end    -- first look, or too long since the last one to tell what happened
+    local prevMax = 0
+    for p in pairs(prev) do if p > prevMax then prevMax = p end end
+    local lim = math.min(prevMax, curMax)
+    local ps, seen = {}, {}
+    for p in pairs(prev) do if p <= lim then ps[#ps + 1] = p; seen[p] = true end end
+    for p in pairs(cur) do if p <= lim and not seen[p] then ps[#ps + 1] = p end end
+    table.sort(ps)
+    local S, L, C = {}, {}, {}
+    local zone = true
+    for _, p in ipairs(ps) do
+      local a = prev[p] and prev[p].q or 0
+      local b = cur[p] and cur[p].q or 0
+      local d = a - b
+      if a == 0 then
+        if b > 0 then L[#L + 1] = { p = p, q = b, who = cur[p].who } end   -- a new price level: a listing; the zone goes on
+      elseif zone then
+        if d > 0 then S[#S + 1] = { p = p, q = d, full = (b == 0), who = prev[p].who } end
+        if b > 0 then
+          zone = false
+          if d < 0 then L[#L + 1] = { p = p, q = -d, who = cur[p].who } end
+        end
+      else
+        if d > 0 then C[#C + 1] = { p = p, q = d, who = prev[p].who }
+        elseif d < 0 then L[#L + 1] = { p = p, q = -d, who = cur[p].who } end
+      end
+    end
+    -- relists: a removal (cancel, or a whole level gone from the bottom) matched by a new listing of the same size
+    local R = {}
+    local function match(list, allowFull)
+      for i = #list, 1, -1 do
+        local x = list[i]
+        if (not allowFull) or x.full then
+          local best
+          for j, l in ipairs(L) do
+            if l.q == x.q and not l.used and (best == nil or (x.who and l.who == x.who)) then best = j end
+          end
+          if best then L[best].used = true; R[#R + 1] = { a = x.p, b = L[best].p, q = x.q }; table.remove(list, i) end
+        end
+      end
+    end
+    match(C, false); match(S, true)
+    local L2 = {}; for _, l in ipairs(L) do if not l.used then L2[#L2 + 1] = l end end
+    L = L2
+    if #S + #L + #C + #R == 0 then return end
+    local function enc(t, f) local o = {} for _, x in ipairs(t) do o[#o + 1] = f(x) end return table.concat(o, ",") end
+    local pq = function(x) return x.p .. ":" .. x.q end
+    local line = ("%.1f|S%s|L%s|C%s|R%s"):format(now, enc(S, pq), enc(L, pq), enc(C, pq), enc(R, function(x) return x.a .. ">" .. x.b .. ":" .. x.q end))
+    local c = MT.Cfg()
+    local list = c.ev[id]; if not list then list = {}; c.ev[id] = list end
+    list[#list + 1] = line
+    if #list > 52000 then local keep = {}; for i = #list - 49999, #list do keep[#keep + 1] = list[i] end; c.ev[id] = keep end
+    -- live feed
+    local nm = ItemName(id)
+    local function feed(s) table.insert(MT.feed, 1, date("%H:%M:%S", math.floor(now)) .. "  " .. nm .. "  " .. s); while #MT.feed > 60 do table.remove(MT.feed) end end
+    for _, x in ipairs(S) do feed(("|cff33ff33SOLD %d @ %s|r"):format(x.q, G(x.p))) end
+    for _, x in ipairs(R) do feed(("|cffaaaaaaRELIST %d %s > %s|r"):format(x.q, G(x.a), G(x.b))) end
+    for _, x in ipairs(L) do feed(("|cff66ccffLISTED %d @ %s|r"):format(x.q, G(x.p))) end
+    for _, x in ipairs(C) do feed(("|cffff9933CANCEL %d @ %s|r"):format(x.q, G(x.p))) end
+  end
+  -- totals since t0 from the saved steps
+  function MT.Stats(id, t0)
+    local r = { sold = 0, buys = 0, gold = 0, listed = 0, cancel = 0, relist = 0, first = nil, last = nil }
+    local list = MT.Cfg().ev[id] or {}
+    for i = #list, 1, -1 do
+      local l = list[i]
+      local t = tonumber(l:match("^([%d%.]+)")) or 0
+      if t < t0 then break end
+      r.first = t; r.last = r.last or t
+      local s, li, ca, re = l:match("|S([^|]*)|L([^|]*)|C([^|]*)|R(.*)$")
+      if (s or "") ~= "" then r.buys = r.buys + 1 end
+      for p, q in (s or ""):gmatch("(%d+):(%d+)") do r.sold = r.sold + q; r.gold = r.gold + p * q end
+      for _, q in (li or ""):gmatch("(%d+):(%d+)") do r.listed = r.listed + q end
+      for _, q in (ca or ""):gmatch("(%d+):(%d+)") do r.cancel = r.cancel + q end
+      for q in (re or ""):gmatch(">%d+:(%d+)") do r.relist = r.relist + q end
+    end
+    return r
+  end
+  -- seconds of actual watching since t0 (steps no more than 20 s apart), so per-hour rates aren't diluted by pauses
+  MT.watch = {}
+  function MT.Decide()
+    local c = MT.Cfg()
+    local now = Now()
+    local lines = {}
+    lines[#lines + 1] = ("%s, %d items, one search every %.1fs (each item every %gs). Your own units are left out."):format(
+      c.on and "|cff33ff33Metering|r" or "|cffaaaaaaPaused|r", #c.ids, c.every / math.max(1, #c.ids), c.every)
+    lines[#lines + 1] = "|cffaaaaaa                                   last 10 min                     |  watched this session|r"
+    for _, id in ipairs(c.ids) do
+      local sn = MT.snap and MT.snap[id]
+      local cheap, depth = nil, 0
+      if sn then
+        local ps = {}
+        for p, x in pairs(sn.cur) do if x.q > 0 then ps[#ps + 1] = p end end
+        table.sort(ps)
+        cheap = ps[1]
+        for _, p in ipairs(ps) do if p <= (cheap or 0) * 1.05 then depth = depth + sn.cur[p].q end end
+      end
+      local a = MT.Stats(id, now - 600)
+      local w = MT.watch[id] or 0
+      local b = MT.Stats(id, MT.t0 or now)
+      local perH = w > 60 and (b.sold * 3600 / w) or nil
+      lines[#lines + 1] = ("|cffffd100%s|r  now %s (%d within 5%%)"):format(ItemName(id), cheap and G(cheap) or "?", depth)
+      lines[#lines + 1] = ("   sold |cff33ff33%d|r in %d buys%s, listed %d, cancelled %d, relisted %d   |  sold %d in %.0f min%s"):format(
+        a.sold, a.buys, a.sold > 0 and (" avg " .. G(a.gold / a.sold)) or "", a.listed, a.cancel, a.relist,
+        b.sold, w / 60, perH and (" = |cff33ff33%.0f/h|r"):format(perH) or "")
+    end
+    lines[#lines + 1] = " "
+    for i = 1, math.min(14, #MT.feed) do lines[#lines + 1] = MT.feed[i] end
+    if #MT.feed == 0 then lines[#lines + 1] = "|cffaaaaaa(changes appear here: SOLD, LISTED, CANCEL, RELIST)|r" end
+    return { label = c.on and "Pause meter" or "Start meter", text = table.concat(lines, "\n"),
+             run = function() c.on = not c.on; if c.on then MT.t0 = MT.t0 or Now() end; ns.Refresh() end }
+  end
+  -- driver: one search at a time, only while the window is open at the AH and nothing else is buying
+  C_Timer.NewTicker(0.25, function()
+    if not DB then return end
+    local c = MT.Cfg()
+    local w = WIN and WIN.meter
+    if not (c.on and ns.ahOpen and not ns.ahNeutral and w and w.f and w.f:IsShown()) then return end
+    local now = GetTime()
+    -- watching time: count the gap since the last tick for every item that was searched recently
+    MT.lastTick = MT.lastTick or now
+    local dt = now - MT.lastTick; MT.lastTick = now
+    if dt < 2 then for _, id in ipairs(c.ids) do if MT.lastT[id] and Now() - MT.lastT[id] < c.every * 2 + 2 then MT.watch[id] = (MT.watch[id] or 0) + dt end end end
+    if ns.quotePending or ns.quote or ns.pendingBuy or ns.pc then return end
+    if ns.search and ns.search.pending and now - (ns.search.time or 0) < 3 then return end
+    if now - MT.lastSearch < c.every / math.max(1, #c.ids) then return end
+    if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
+    MT.rot = MT.rot % #c.ids + 1
+    MT.lastSearch = now
+    DoSearch(c.ids[MT.rot])
+  end)
+  C_Timer.NewTicker(1, function() local w = WIN and WIN.meter; if w and w.f and w.f:IsShown() and DB and MT.Cfg().on then RefreshWin(w) end end)
+  function MT.Command(arg)
+    local c = MT.Cfg()
+    local verb, rest = (arg or ""):lower():match("^(%S*)%s*(.-)%s*$")
+    local n = tonumber(rest)
+    if verb == "" then ns.ShowWin("meter", true) return
+    elseif verb == "on" or verb == "off" then c.on = verb == "on"; if c.on then MT.t0 = MT.t0 or Now() end
+    elseif verb == "add" and n then local have = false; for _, x in ipairs(c.ids) do if x == n then have = true end end; if not have then table.insert(c.ids, n) end
+    elseif (verb == "del" or verb == "remove") and n then for i = #c.ids, 1, -1 do if c.ids[i] == n then table.remove(c.ids, i) end end
+    elseif verb == "every" and n and n >= 1 then c.every = n
+    elseif verb == "clear" then c.ev = {}; MT.feed = {}; MT.watch = {}; MT.t0 = Now()
+    end
+    local names = {}
+    for _, id in ipairs(c.ids) do names[#names + 1] = ItemName(id) .. " (" .. id .. ")" end
+    P(("meter %s, every %gs per item: %s. /fp meter on|off|add <id>|del <id>|every <s>|clear"):format(c.on and "ON" or "off", c.every, table.concat(names, ", ")))
+    Log(("meter %s every %g ids %s"):format(c.on and "on" or "off", c.every, table.concat(c.ids, ",")))
+    ns.Refresh()
+  end
+  table.insert(ORDER, "meter")
+  WIN_NAME.meter = "Market meter"
+  DEFAULT_POS.meter = { "CENTER", "CENTER", -360, 60 }
+  local w = MakeWin("meter", function() return MT.Decide() end, "ForeverPlanMeterButton")
+  w.f:SetSize(620, 360)
+  if w.f.SetBackdropColor then w.f:SetBackdropColor(0.02, 0.03, 0.08, 0.92) end
+  w.skipBtn:Hide()
+  w.doBtn:SetSize(160, 22)
+  w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 8, -22); w.body:SetPoint("BOTTOMRIGHT", -8, 34)
+  MT.w = w
+end
+
 ---------------------------------------------------------------- Launcher: one small bar that opens and closes every window
 -- Left-click: show/hide that window. Right-click: show only that window. Drag the "FP" handle to move the bar.
 -- Bright = open, grey = closed. /fp bar shows or hides the bar itself.
 do
   local SHORT = { plan = "Work", proj = "Project", sweep = "Deals", rep = "Rep", herbs = "Herbs", prod = "Products",
-                  writs = "Writs", flips = "Flips", gear = "Gear", repost = "Repost", trade = "Trade", favplan = "Favor", pats = "Patterns", build = "Builder", watch = "Watch", fish = "Fish" }
+                  writs = "Writs", flips = "Flips", gear = "Gear", repost = "Repost", trade = "Trade", favplan = "Favor", pats = "Patterns", build = "Builder", watch = "Watch", fish = "Fish", meter = "Meter" }
   local bar = CreateFrame("Frame", "ForeverPlanLauncher", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
   bar:SetFrameStrata("MEDIUM")
   if bar.SetBackdrop then
@@ -11668,6 +11872,7 @@ SlashCmdList.FOREVERPLAN = function(msg)
   elseif verb == "vuhdo" or verb == "vd" then ns.VD.Command(arg)
   elseif verb == "clog" or verb == "combatlog" then ns.CL.Command(arg)
   elseif verb == "tape" then ns.TapeCommand(arg)
+  elseif verb == "meter" then ns.MT.Command(arg)
   elseif verb == "snipe" then ns.SN.Command(arg)
   elseif verb == "watch" then ns.WT.Command(arg)
   elseif verb == "fish" then ns.FI.Command(arg)

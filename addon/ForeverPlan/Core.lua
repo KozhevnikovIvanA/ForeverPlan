@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.52.4"
+local VERSION = "0.53.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -135,6 +135,7 @@ local function Log(s)
   local l = DB.log
   l[#l + 1] = date("%Y-%m-%d %H:%M:%S") .. " " .. s
   while #l > 5000 do table.remove(l, 1) end
+  if ns.LogHook then pcall(ns.LogHook, s) end
 end
 
 local BAG_LAST = NUM_TOTAL_EQUIPPED_BAG_SLOTS or NUM_BAG_SLOTS or 4
@@ -8600,7 +8601,34 @@ do
     local c = DB.snipe
     c.batch = c.batch or 25; c.disc = c.disc or 0.05; c.win = c.win or 3600; c.caps = c.caps or {}; c.every = c.every or 0.5
     c.target = c.target or {}; c.leave = c.leave or {}
+    -- 0.53.0: back to searching every 0.5 s (probes off), and Snipe events shown in chat
+    if not c.v0530 then c.v0530 = true; c.probe = false; c.every = 0.5; c.fast = 0.5; c.chat = true end
     return c
+  end
+  -- 0.53.0: Snipe events in the chat window, with a millisecond clock, so you can watch each race as it happens
+  do
+    local SKIP = { "wheel idle", "deposit ", "owned after", "FORMATTED_NOTIFICATION", "probe stats", "bait press while",
+                   "commodity dur", "wheel bind", "wheel: first tick", "wheel session", "ARM ", "meter " }
+    local SHOW = { "snipe", "wheel:", "timing:", "precise:", "probe", "bought ", "FAILED", "AH error", "cycle #", "price check" }
+    local function clock()
+      local t = (GetTimePreciseSec and GetTimePreciseSec()) or GetTime()
+      return date("%H:%M:%S") .. ("." .. ("%03d"):format(math.floor((t % 1) * 1000)))
+    end
+    ns.LogHook = function(msg)
+      if not DB or not DB.snipe or not DB.snipe.chat then return end
+      for _, k in ipairs(SKIP) do if msg:find(k, 1, true) then return end end
+      local show = false
+      for _, k in ipairs(SHOW) do if msg:find(k, 1, true) then show = true break end end
+      if not show then return end
+      local col = "|cffdddddd"
+      if msg:find("bought ", 1, true) or msg:find("HIT", 1, true) or msg:find("confirm answered", 1, true) then col = "|cff33ff33"
+      elseif msg:find("FAILED", 1, true) or msg:find("failed", 1, true) or msg:find("AH error", 1, true) or msg:find("MISS", 1, true)
+          or msg:find("dropped", 1, true) or msg:find("> max", 1, true) or msg:find("no answer", 1, true) then col = "|cffff5555"
+      elseif msg:find("DEAL", 1, true) or msg:find("dump", 1, true) then col = "|cffffd100"
+      elseif msg:find("bait", 1, true) or msg:find("cycle #", 1, true) or msg:find("BOUGHT", 1, true) then col = "|cff88aaff" end
+      msg = msg:gsub("^snipe: ", ""):gsub("|", "/")
+      DEFAULT_CHAT_FRAME:AddMessage("|cff888888" .. clock() .. "|r " .. col .. msg .. "|r")
+    end
   end
   -- baseline price = the cheapest price with at least `depth` units from other sellers at or below it, so a bait
   -- listing (1 unit posted cheap to lure undercutters) doesn't drag the baseline down
@@ -9046,6 +9074,11 @@ do
     end
     local deal, n, lim = FindDeal()
     if deal and not hadDeal and c.sound ~= false and PlaySound then pcall(PlaySound, 8959) end
+    if deal and not hadDeal then
+      Log(("snipe: DEAL on the list: %d %s at <= %.4fg, refreshes paused until you buy (scroll)"):format(n or 0, ItemName(deal.id), (lim or 0) / 10000))
+    elseif hadDeal and not deal then
+      Log("snipe: deal gone, refreshing again")
+    end
     hadDeal = deal and true or false
     -- 0.45.4: fetch the price for a deal by itself, so your one press is the Confirm (the game requires a key press
     -- for the Confirm only). If the game refuses that without a key press, Snipe goes back to two presses.
@@ -9103,6 +9136,7 @@ do
     elseif verb == "sound" then c.sound = rest ~= "off"; P("snipe: sound on a deal " .. (c.sound and "on" or "off"))
     elseif verb == "life" or verb == "baitlife" then SN.LifeReport() return
     elseif verb == "cycles" then SN.CycReport(tonumber(rest)) return
+    elseif verb == "chat" then c.chat = rest ~= "off"; P("snipe events in chat " .. (c.chat and "ON" or "off") .. " (/fp snipe chat on|off)") return
     elseif verb == "probe" then
       local a, b = rest:match("^(%S*)%s*(%S*)$")
       local v = tonumber(b)

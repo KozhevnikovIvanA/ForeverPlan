@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.48.2"
+local VERSION = "0.48.3"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -9052,7 +9052,7 @@ do
     end
     if ns.search and ns.search.pending and GetTime() - (ns.search.time or 0) < 3 then return end
     local every = c.every or 0.5
-    if SN.fastUntil and GetTime() < SN.fastUntil then every = math.min(every, c.fast or 0.35) end
+    if SN.fastUntil and GetTime() < SN.fastUntil then every = math.min(every, c.fast or 0.6) end
     if GetTime() - lastAuto < every then return end
     if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
     local pick = deal or Oldest()
@@ -9085,7 +9085,7 @@ do
       elseif a == "age" and v and v > 0 then c.fbAge = v
       elseif a == "cap" and v then c.fbCap = (v > 0) and math.floor(v * 10000 + 0.5) or nil end
       P(("snipe cycle %s: bait every %ds, %s, search every %.2fs for %ds after; start+confirm %s (list <= %.1fs old)"):format(c.cycle and "ON" or "off",
-        c.baitEvery or 30, (c.cancelMs or 300) <= 0 and "no cancel" or ("cancel %d ms after created"):format(c.cancelMs or 300), c.fast or 0.35, c.fastFor or 10,
+        c.baitEvery or 30, (c.cancelMs or 300) <= 0 and "no cancel" or ("cancel %d ms after created"):format(c.cancelMs or 300), c.fast or 0.6, c.fastFor or 10,
         c.fireBoth == true and "ON" or "off", c.fbAge or 1.5))
       return
     elseif verb == "timing" then

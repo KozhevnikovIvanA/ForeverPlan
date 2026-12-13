@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.49.2"
+local VERSION = "0.49.3"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -9454,6 +9454,9 @@ do
     if cy.prevQ and q > cy.prevQ then
       cy.dumpQ = (cy.dumpQ or 0) + (q - cy.prevQ)
       cy.dumpAt = cy.dumpAt or (GetTime() - cy.tG)
+      -- a dump that appears while no ticks are coming can't be raced: mark the gap
+      local lt = SN.wst and SN.wst.lastTick
+      if lt and GetTime() - lt > 1 then cy.gap = math.max(cy.gap or 0, GetTime() - lt) end
     end
     cy.prevQ = q
   end
@@ -9731,7 +9734,10 @@ do
     ws.ticks = ws.ticks + 1
     local now = GetTime()
     -- 0.49.1: longest pause between ticks in this cycle (cycles with gaps are left out of the comparison)
-    if SN.cyc and ws.lastTick then local g = now - ws.lastTick; if g > (SN.cyc.gap or 0) then SN.cyc.gap = g end end
+    -- 0.49.3: only a gap that ends while a deal or quote is live can cost a race; idle gaps don't count
+    local live = (SN.lastDealT and now - SN.lastDealT < 1) or ns.quote or ns.quotePending
+    if SN.cyc and ws.lastTick and live then local g = now - ws.lastTick; if g > (SN.cyc.gap or 0) then SN.cyc.gap = g end end
+    if SN.cyc and not SN.cyc.gap then SN.cyc.gap = 0 end
     ws.lastTick = now
     if ws.ticks == 1 then P("|cff33ff33wheel: scroll ticks are reaching the addon|r"); Log("wheel: first tick") end
     if now - (ws.last or 0) < 0.05 then return end   -- one action per 50 ms at most

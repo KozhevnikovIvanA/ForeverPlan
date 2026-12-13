@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.49.4"
+local VERSION = "0.50.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -4825,6 +4825,11 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
   elseif e == "COMMODITY_PRICE_UPDATED" then
     local q = ns.quotePending
     ns.quotePending = nil
+    if q and q.probe and ns.SN and ns.SN.ProbeAnswer then
+      local okP, eP = pcall(ns.SN.ProbeAnswer, q, a1, a2)
+      if not okP then Log("probe error: " .. tostring(eP)); pcall(C_AuctionHouse.CancelCommoditiesPurchase) end
+      return
+    end
     if q and q.t then
       local dt = GetTime() - q.t
       pcall(ns.TM, "price", dt, q.busy)
@@ -9059,6 +9064,8 @@ do
     if ns.search and ns.search.pending and GetTime() - (ns.search.time or 0) < 3 then return end
     local every = c.every or 0.5
     if SN.fastUntil and GetTime() < SN.fastUntil then every = math.min(every, c.fast or 0.6) end
+    -- 0.50.0: while the wheel is probing, searches only refresh the picture now and then (the probes find the dumps)
+    if c.probe and SN.wst and SN.wst.lastTick and GetTime() - SN.wst.lastTick < 2 then every = math.max(every, c.probeSearch or 5) end
     if GetTime() - lastAuto < every then return end
     if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
     local pick = deal or Oldest()
@@ -9079,6 +9086,16 @@ do
     elseif verb == "sound" then c.sound = rest ~= "off"; P("snipe: sound on a deal " .. (c.sound and "on" or "off"))
     elseif verb == "life" or verb == "baitlife" then SN.LifeReport() return
     elseif verb == "cycles" then SN.CycReport(tonumber(rest)) return
+    elseif verb == "probe" then
+      local a, b = rest:match("^(%S*)%s*(%S*)$")
+      local v = tonumber(b)
+      if a == "on" or a == "off" then c.probe = a == "on"
+      elseif a == "n" and v and v >= 1 then c.probeN = math.floor(v); SN.pr = nil
+      elseif a == "search" and v and v >= 0.5 then c.probeSearch = v
+      elseif a == "qtest" then c.probe = true; SN.pr = SN.pr or {}; SN.pr.qtest = true; P("probe: next tick quotes 5 and the one after confirms 1")
+      elseif a == "stats" then pcall(SN.ProbeSum, true) end
+      P(("snipe probe %s: %d units per check, a search every %gs while the wheel ticks"):format(c.probe and "ON" or "off", c.probeN or 50, c.probeSearch or 5))
+      return
     elseif verb == "cycle" then
       if rest == "on" or rest == "off" then c.cycle = rest == "on" end
       local a, b = rest:match("^(%S+)%s+(%S+)$")
@@ -9732,6 +9749,86 @@ do
   local wb = CreateFrame("Button", "ForeverPlanSnipeWheel", UIParent)
   wb:RegisterForClicks("AnyUp", "AnyDown")
   SN.wst = { ticks = 0, buy = 0, confirm = 0, idle = 0 }
+  -- 0.50.0 probe mode: each wheel tick asks the AH for a quote on the cheapest N units instead of searching.
+  -- The regular market is a deep flat floor, so a dump at the bait price lowers the N-unit total by about
+  -- (floor - bait) per dumped unit: the drop gives the dump size, the next tick quotes exactly that many, the
+  -- tick after confirms. Quotes above the limit are cancelled (free). Every confirm is still checked against its quote.
+  SN.ps = { n = 0, ans = 0, busy = 0, hit = 0, det = 0, reqMiss = 0, ms = {}, bms = {}, fms = {}, t0 = GetTime() }
+  local function med(t) if #t == 0 then return 0 end local u = {}; for i, v in ipairs(t) do u[i] = v end; table.sort(u); return u[math.floor((#u + 1) / 2)] end
+  function SN.ProbeSum(force)
+    local ps = SN.ps
+    if not force and GetTime() - ps.t0 < 20 then return end
+    if ps.n > 0 then
+      Log(("probe stats %.0fs: sent %d (%d while AH busy), answered %d, median %d ms (busy %d ms x%d, free %d ms x%d), hits %d, dumps seen %d, re-quote misses %d")
+        :format(GetTime() - ps.t0, ps.n, ps.busy, ps.ans, med(ps.ms), med(ps.bms), #ps.bms, med(ps.fms), #ps.fms, ps.hit, ps.det, ps.reqMiss))
+    end
+    SN.ps = { n = 0, ans = 0, busy = 0, hit = 0, det = 0, reqMiss = 0, ms = {}, bms = {}, fms = {}, t0 = GetTime() }
+  end
+  function SN.Probe(now)
+    local c = SN.Cfg()
+    if not c.probe or not ns.ahOpen then return false end
+    if ns.quotePending or ns.quote or ns.pendingBuy or ns.pc then return false end
+    if SN.holdUntil and now < SN.holdUntil then return false end
+    local h = SN.Focus(); if not h then return false end
+    local lim = SN.Limit(h); if not lim then return false end
+    local pr = SN.pr
+    if not pr or pr.id ~= h.id then pr = { id = h.id, qtest = pr and pr.qtest }; SN.pr = pr end
+    local kind, n = "probe", c.probeN or 50
+    if pr.qtest then kind, n = "qtest", 5; pr.qtest = nil
+    elseif pr.req then kind, n = "req", pr.req; pr.req = nil end
+    local busy
+    if ns.search and ns.search.pending then busy = "search in flight" end
+    if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then busy = (busy and busy .. ", " or "") .. "AH busy" end
+    ns.snipeSt = ns.snipeSt or {}
+    ns.quotePending = { itemID = h.id, qty = n, maxUnit = lim, strict = true, t = now, st = ns.snipeSt, busy = busy, probe = kind }
+    if not call(C_AuctionHouse.StartCommoditiesPurchase, h.id, n) then ns.quotePending = nil return false end
+    local ps = SN.ps; ps.n = ps.n + 1; if busy then ps.busy = ps.busy + 1 end
+    if kind ~= "probe" then Log(("probe %s sent: %d units%s"):format(kind, n, busy and (" (" .. busy .. ")") or "")) end
+    return true
+  end
+  function SN.ProbeAnswer(q, unit, total)
+    local ps, c = SN.ps, SN.Cfg()
+    local pr = SN.pr or {}
+    local ms = math.floor((GetTime() - q.t) * 1000 + 0.5)
+    ps.ans = ps.ans + 1; ps.ms[#ps.ms + 1] = ms
+    if q.busy then ps.bms[#ps.bms + 1] = ms else ps.fms[#ps.fms + 1] = ms end
+    if not unit or not total then pcall(C_AuctionHouse.CancelCommoditiesPurchase) return end
+    if q.probe == "qtest" then
+      pr.qq = { itemID = q.itemID, qty = q.qty, unit = unit, total = total }
+      Log(("qtest: quote %d units for %d (%d each) in %d ms; next tick confirms 1"):format(q.qty, total, unit, ms))
+      return
+    end
+    if unit <= q.maxUnit then
+      ns.quote = { itemID = q.itemID, qty = q.qty, unit = unit, total = total }
+      ps.hit = ps.hit + 1; SN.lastDealT = GetTime()
+      Log(("probe %s HIT: %d for %d (%d each, limit %d) in %d ms%s"):format(q.probe, q.qty, total, unit, q.maxUnit, ms, q.busy and " busy" or ""))
+      pcall(SN.ProbeSum)
+      return
+    end
+    pcall(C_AuctionHouse.CancelCommoditiesPurchase)
+    if q.probe == "req" then
+      ps.reqMiss = ps.reqMiss + 1
+      Log(("probe req MISS: %d at %d each (limit %d) in %d ms%s"):format(q.qty, unit, q.maxUnit, ms, q.busy and " busy" or ""))
+      pr.base = pr.last
+      pcall(SN.ProbeSum)
+      return
+    end
+    pr.last = total
+    local bp = (c.bait and c.bait[q.itemID]) or q.maxUnit
+    if pr.base and pr.n == q.qty then
+      local sig = pr.base / q.qty - bp
+      local drop = pr.base - total
+      if sig >= 300 and drop >= sig * 0.6 then
+        local k = math.max(1, math.min(q.qty - 1, math.floor(drop / sig + 0.5)))
+        pr.req = k; ps.det = ps.det + 1; SN.lastDealT = GetTime()
+        Log(("probe: dump of ~%d units seen (total %d vs normal %d, %d per unit) in %d ms%s"):format(k, total, pr.base, math.floor(sig), ms, q.busy and " busy" or ""))
+        pcall(SN.ProbeSum)
+        return
+      end
+    end
+    pr.base, pr.n = total, q.qty
+    pcall(SN.ProbeSum)
+  end
   function SN.Wheel()
     local ws = SN.wst
     ws.ticks = ws.ticks + 1
@@ -9744,6 +9841,18 @@ do
     ws.lastTick = now
     if ws.ticks == 1 then P("|cff33ff33wheel: scroll ticks are reaching the addon|r"); Log("wheel: first tick") end
     if now - (ws.last or 0) < 0.05 then return end   -- one action per 50 ms at most
+    local prq = SN.pr
+    if prq and prq.qq and not ns.pendingBuy then
+      local qq = prq.qq; prq.qq = nil; ws.last = now
+      local m0, t0 = GetMoney(), GetTime()
+      ns.snipeSt = ns.snipeSt or {}
+      ns.pendingBuy = { st = ns.snipeSt, itemID = qq.itemID, qty = 1, unit = qq.unit, t = t0 }
+      local okC = call(C_AuctionHouse.ConfirmCommoditiesPurchase, qq.itemID, 1)
+      Log(("qtest: quoted %d for %d, Confirm for 1 sent: %s"):format(qq.qty, qq.total, tostring(okC)))
+      if not okC then ns.pendingBuy = nil end
+      C_Timer.After(4, function() Log(("qtest: money change %d copper after 4 s (quoted %d each)"):format(GetMoney() - m0, qq.unit)) end)
+      return
+    end
     local okD, d = pcall(SN.Decide)
     local function idle(why)
       ws.idle = ws.idle + 1
@@ -9780,9 +9889,11 @@ do
         return
       end
       if st == "cancel" or st == "cancelling" or st == "posting" or st == "finding" then ws.idle = ws.idle + 1 return end
+      if not kind and SN.Probe(now) then ws.last = now; ws.probe = (ws.probe or 0) + 1 return end
       local left = SN.CycLeft()
       if left and left > 0 then idle(("next bait in %.0fs"):format(left)) return end
     end
+    if not kind and SN.Probe(now) then ws.last = now; ws.probe = (ws.probe or 0) + 1 return end
     if not kind then idle(L) return end
     ws.last = now
     ws[kind] = ws[kind] + 1

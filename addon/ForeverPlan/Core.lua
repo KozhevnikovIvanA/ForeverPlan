@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.52.3"
+local VERSION = "0.52.4"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -9113,6 +9113,7 @@ do
       elseif a == "stats" then pcall(SN.ProbeSum, true)
       elseif a == "debug" then c.probeDebug = b ~= "off"
       elseif a == "cancel" then c.probeCancel = b == "on"
+      elseif a == "window" and v and v >= 1 then c.probeWin = v
       elseif a == "extra" and v and v >= 0 then c.extra = math.floor(v)
       elseif a == "reserve" and v and v >= 0 then c.reserve = math.floor(v * 10000) end
       P(("snipe probe %s: %d units per check, a search every %gs while the wheel ticks"):format(c.probe and "ON" or "off", c.probeN or 50, c.probeSearch or 5))
@@ -9805,6 +9806,14 @@ do
     local lim = SN.Limit(h); if not lim then return false end
     local pr = SN.pr
     if not pr or pr.id ~= h.id then pr = { id = h.id, qtest = pr and pr.qtest }; SN.pr = pr end
+    -- 0.52.4: dumps come after OUR bait sells (19 of 22 within 6 s, 98% of the units): probe only from the sale
+    -- until c.probeWin s after the sale or the last deal. Before that, and between windows, leave the AH queue free.
+    if c.cycle and not (pr.req or pr.big or pr.qtest) then
+      local cy = SN.cyc
+      if not cy or not cy.soldG then return false end
+      local quiet = math.max(cy.soldG, SN.lastDealT or 0)
+      if GetTime() - quiet > (c.probeWin or 8) then return false end
+    end
     local kind, n = "probe", c.probeN or 50
     if pr.qtest then kind, n = "qtest", 5; pr.qtest = nil
     elseif pr.big then kind, n = "big", pr.big; pr.big = nil

@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.52.1"
+local VERSION = "0.52.3"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -9560,8 +9560,10 @@ do
         -- 0.52.1: a price check sent in the last 2 s with no answer yet is the dropped message: forget it now, so the
         -- next wheel tick asks again (it used to sit 2.5 s waiting for an answer that never comes)
         local qpD = ns.quotePending
+        SN.dropT = GetTime()
         if qpD and qpD.t and GetTime() - qpD.t < 2 then
           ns.quotePending = nil
+          if qpD.probe == "req" and SN.pr then SN.pr.req = SN.pr.req or qpD.qty end
           Log(("snipe: price check %s x%d was the dropped one (sent %d ms ago), cleared"):format(tostring(qpD.probe or "buy"), qpD.qty or 0, math.floor((GetTime() - qpD.t) * 1000)))
           ns.Refresh()
         end
@@ -9789,8 +9791,8 @@ do
     local ps = SN.ps
     if not force and GetTime() - ps.t0 < 20 then return end
     if ps.n > 0 then
-      Log(("probe stats %.0fs: sent %d (%d while AH busy), answered %d, median %d ms (busy %d ms x%d, free %d ms x%d), hits %d, dumps seen %d, re-quote misses %d")
-        :format(GetTime() - ps.t0, ps.n, ps.busy, ps.ans, med(ps.ms), med(ps.bms), #ps.bms, med(ps.fms), #ps.fms, ps.hit, ps.det, ps.reqMiss))
+      Log(("probe stats %.0fs: sent %d (%d while AH busy), answered %d, median %d ms (busy %d ms x%d, free %d ms x%d), hits %d, dumps seen %d, re-quote misses %d, ticks held for a full AH queue %d")
+        :format(GetTime() - ps.t0, ps.n, ps.busy, ps.ans, med(ps.ms), med(ps.bms), #ps.bms, med(ps.fms), #ps.fms, ps.hit, ps.det, ps.reqMiss, ps.waitBusy or 0))
     end
     SN.ps = { n = 0, ans = 0, busy = 0, hit = 0, det = 0, reqMiss = 0, ms = {}, bms = {}, fms = {}, t0 = GetTime() }
   end
@@ -9813,7 +9815,18 @@ do
     end
     local busy
     if ns.search and ns.search.pending then busy = "search in flight" end
-    if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then busy = (busy and busy .. ", " or "") .. "AH busy" end
+    -- 0.52.2: a probe sent while the AH queue is full is dropped on the spot (evening AH): wait for it to be ready.
+    -- The next tick after it frees up sends it. kind/n were already taken off pr, so put a req back.
+    if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady()
+       and not c.probeForce and kind ~= "req" and kind ~= "big" then   -- a dump is up: those go at once (a drop retries)
+      if kind == "req" then pr.req = n elseif kind == "big" then pr.big = n elseif kind == "qtest" then pr.qtest = true end
+      SN.ps.waitBusy = (SN.ps.waitBusy or 0) + 1
+      return false
+    end
+    if SN.dropT and GetTime() - SN.dropT < 0.25 then
+      if kind == "req" then pr.req = n elseif kind == "big" then pr.big = n end
+      return false
+    end
     ns.snipeSt = ns.snipeSt or {}
     ns.quotePending = { itemID = h.id, qty = n, maxUnit = lim, strict = true, t = now, st = ns.snipeSt, busy = busy, probe = kind }
     if not call(C_AuctionHouse.StartCommoditiesPurchase, h.id, n) then ns.quotePending = nil return false end

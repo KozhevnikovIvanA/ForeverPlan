@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.47.2"
+local VERSION = "0.48.2"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -4828,6 +4828,11 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
       pcall(ns.TM, "price", dt, q.busy)
       Log(("timing: price check answered in %d ms%s"):format(math.floor(dt * 1000 + 0.5), q.busy and (" (" .. q.busy .. ")") or ""))
     end
+    if q and q.both then
+      Log(("race: quote %s for x%d (limit %d)%s"):format(tostring(a1), q.qty or 0, q.maxUnit or 0, (a1 and a1 > q.maxUnit) and " ABOVE limit, confirm already sent" or ""))
+      if ns.pendingBuy and ns.pendingBuy.both and a1 then ns.pendingBuy.unit = a1 end
+      return
+    end
     if q then
       -- a price that moved a little since the search: accept it when the extra is small (at most 20s in total
       -- and at most +50% per unit); otherwise cancel and offer "Still buy" at the new price instead of retrying
@@ -8723,6 +8728,21 @@ do
     end
     return { lo = lo, q = q, age = GetTime() - (s.time or 0) }
   end
+  -- 0.48.0: if the cheap units are already gone when our Start reaches the AH, what would n units cost? The highest
+  -- unit price among the next n units above the limit (nil = not enough units listed to say)
+  function SN.WorstCase(h, n)
+    local s = ns.searchCache and ns.searchCache[h.id]
+    local lim = SN.Limit(h)
+    if not (s and s.rows and lim) then return nil end
+    local got, wc = 0, nil
+    for _, r in ipairs(s.rows) do
+      local o = Others(r)
+      if o > 0 and (r.unit or 0) > lim then
+        got = got + o; wc = r.unit
+        if got >= n then return wc end
+      end
+    end
+  end
   function SN.Spend(id, qty, total, fromSnipe)
     if not tracked[id] then return end
     DB.snipePaid = DB.snipePaid or {}
@@ -8921,12 +8941,33 @@ do
       return { label = ("%sBuy %d %s at <= %s"):format(SN.huntT and "HUNT: " or "", n, ItemName(h.id), money(lim)), text = head .. Lines(),
                run = function()
                  ns.snipeSt = ns.snipeSt or {}
+                 -- 0.48.0 race mode: send Start and Confirm on the same key press when the list is fresh and even the
+                 -- worst case (cheap units already gone) costs no more than the usual price. Saves the quote round trip.
+                 local l = Look(h)
+                 local wc = SN.WorstCase(h, n)
+                 local cap = c.fbCap or SN.Baseline(h.id) or lim
+                 local both = c.fireBoth == true and l and l.age <= (c.fbAge or 1.5) and wc and wc <= cap
                  local busy
                  if ns.search and ns.search.pending then busy = ("search in flight %.1fs"):format(GetTime() - (ns.search.time or GetTime())) end
                  if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then busy = (busy and busy .. ", " or "") .. "AH busy" end
-                 ns.quotePending = { itemID = h.id, qty = n, maxUnit = lim, strict = true, t = GetTime(), st = ns.snipeSt, busy = busy }
-                 if not call(C_AuctionHouse.StartCommoditiesPurchase, h.id, n) then ns.quotePending = nil end
-                 Log(("timing: price check sent %d x%d%s"):format(h.id, n, busy and (" (" .. busy .. ")") or ""))
+                 ns.quotePending = { itemID = h.id, qty = n, maxUnit = lim, strict = true, t = GetTime(), st = ns.snipeSt, busy = busy, both = both }
+                 if not call(C_AuctionHouse.StartCommoditiesPurchase, h.id, n) then ns.quotePending = nil return end
+                 Log(("timing: price check sent %d x%d, list %d ms old%s%s"):format(h.id, n, math.floor((l and l.age or 0) * 1000 + 0.5),
+                   busy and (" (" .. busy .. ")") or "", both and (", START+CONFIRM (worst case %d <= %d)"):format(wc, cap)
+                   or (c.fireBoth ~= true and "")
+                   or ((l and l.age > (c.fbAge or 1.5)) and (", start only: list older than %.1fs"):format(c.fbAge or 1.5))
+                   or (wc and (", start only: worst case %d > %d"):format(wc, cap)) or ", start only: worst case unknown"))
+                 if both then
+                   local t0 = GetTime()
+                   ns.pendingBuy = { st = ns.snipeSt, itemID = h.id, qty = n, unit = lim, t = t0, both = true }
+                   if call(C_AuctionHouse.ConfirmCommoditiesPurchase, h.id, n) then
+                     Log(("snipe confirm %d x%d @<=%d (same press as Start)"):format(h.id, n, lim))
+                     C_Timer.After(20, function() local p = ns.pendingBuy; if p and p.t == t0 then ns.pendingBuy = nil end end)
+                   else
+                     ns.pendingBuy = nil
+                     Log("race: Confirm on the same press was refused by the game")
+                   end
+                 end
                end }
     end
     local pick = Oldest()
@@ -9011,7 +9052,7 @@ do
     end
     if ns.search and ns.search.pending and GetTime() - (ns.search.time or 0) < 3 then return end
     local every = c.every or 0.5
-    if SN.fastUntil and GetTime() < SN.fastUntil then every = math.min(every, c.fast or 0.25) end
+    if SN.fastUntil and GetTime() < SN.fastUntil then every = math.min(every, c.fast or 0.35) end
     if GetTime() - lastAuto < every then return end
     if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
     local pick = deal or Oldest()
@@ -9039,9 +9080,13 @@ do
       elseif a == "cancel" and v and v >= 0 then c.cancelMs = v
       elseif a == "fast" and v and v >= 0.1 then c.fast = v
       elseif a == "fastfor" and v and v >= 0 then c.fastFor = v
-      elseif a == "retry" and v and v >= 0.2 then c.retry = v end
-      P(("snipe cycle %s: bait every %ds, cancel %d ms after created, search every %.2fs for %ds after"):format(c.cycle and "ON" or "off",
-        c.baitEvery or 30, c.cancelMs or 300, c.fast or 0.25, c.fastFor or 10))
+      elseif a == "retry" and v and v >= 0.2 then c.retry = v
+      elseif a == "both" then c.fireBoth = b == "on"
+      elseif a == "age" and v and v > 0 then c.fbAge = v
+      elseif a == "cap" and v then c.fbCap = (v > 0) and math.floor(v * 10000 + 0.5) or nil end
+      P(("snipe cycle %s: bait every %ds, %s, search every %.2fs for %ds after; start+confirm %s (list <= %.1fs old)"):format(c.cycle and "ON" or "off",
+        c.baitEvery or 30, (c.cancelMs or 300) <= 0 and "no cancel" or ("cancel %d ms after created"):format(c.cancelMs or 300), c.fast or 0.35, c.fastFor or 10,
+        c.fireBoth == true and "ON" or "off", c.fbAge or 1.5))
       return
     elseif verb == "timing" then
       for _, k in ipairs({ "search", "price", "confirm" }) do
@@ -9320,7 +9365,11 @@ do
   function SN.PTCreated(aid)
     for i = #SN.pt, 1, -1 do
       local x = SN.pt[i]
-      if not x.tc then x.tc = Now(); x.aid = aid; return x end
+      if not x.tc then
+        x.tc = Now(); x.aid = aid
+        if x.bait then SN.fastUntil = GetTime() + (SN.Cfg().fastFor or 10) end
+        return x
+      end
     end
   end
   -- cheap units from other sellers that appear after a bait sale: when do we first see them?
@@ -9343,7 +9392,8 @@ do
     table.insert(SN.pt, { id = id, p = p, tp = Now(), name = ItemName(id), bait = isBait })
     while #SN.pt > 50 do table.remove(SN.pt, 1) end
     SN.holdUntil = GetTime() + 1.5   -- 0.46.2: no Snipe searches right after a post, so the post isn't dropped
-    if isBait then SN.cb = { id = id, p = p, t = GetTime(), money = GetMoney() } end
+    local cc = SN.Cfg()
+    if isBait and not (cc.cycle and (cc.cancelMs or 300) <= 0) then SN.cb = { id = id, p = p, t = GetTime(), money = GetMoney() } end
     for _, d in ipairs({ 4, 6, 8 }) do
       C_Timer.After(d, function()
         if not ns.ahOpen or ns.quotePending or ns.pendingBuy or ns.postConfirm or SN.huntT then return end

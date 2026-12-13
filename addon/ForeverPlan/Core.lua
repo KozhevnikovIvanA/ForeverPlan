@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.48.3"
+local VERSION = "0.49.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -4846,6 +4846,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
         if ns.snipeSt and q.st == ns.snipeSt then
           -- 0.45.9: someone took the cheap units: drop the old list and search again at once
           P(("snipe: gone, quote %s > max %s (nothing paid)"):format(money(a1), money(q.maxUnit)))
+          if ns.SN and ns.SN.cyc then ns.SN.cyc.lost = (ns.SN.cyc.lost or 0) + 1 end
           Log(("snipe quote %d x%d @%d > max %d, cancelled"):format(q.itemID, q.qty or 0, a1, q.maxUnit))
           local sc = ns.searchCache and ns.searchCache[q.itemID]; if sc then sc.time = 0 end
           if ns.SN then ns.SN.huntT = nil; if ns.SN.Kick then pcall(ns.SN.Kick, q.itemID) end end
@@ -4868,6 +4869,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
       ns.pendingBuy = nil
       if pb then
         Log(("FAILED buy %s x%s (%s)"):format(pb.itemID or "?", pb.qty or "?", tostring(ns.lastError)))
+        if ns.SN and ns.SN.cyc and pb.st == ns.snipeSt then ns.SN.cyc.lost = (ns.SN.cyc.lost or 0) + 1 end
         P("|cffff5555purchase failed|r" .. (ns.lastError and (": " .. ns.lastError) or "") .. ". Not counted; press to retry.")
       end
       if pb and ns.snipeSt and pb.st == ns.snipeSt and ns.SN and ns.SN.Kick then pcall(ns.SN.Kick, pb.itemID) end
@@ -8750,6 +8752,7 @@ do
     p.q, p.c, p.t = p.q + (qty or 0), p.c + (total or 0), time()
     DB.snipePaid[id] = p
     -- 0.45.2: profit log. A snipe buy gains (usual price - paid) per unit.
+    if fromSnipe and SN.cyc then SN.cyc.bought = (SN.cyc.bought or 0) + (qty or 0); SN.cyc.buys = (SN.cyc.buys or 0) + 1 end
     if fromSnipe then
       DB.snipeLog = DB.snipeLog or {}
       table.insert(DB.snipeLog, { t = time(), id = id, q = qty or 0, c = total or 0, base = SN.Baseline(id) })
@@ -9044,6 +9047,7 @@ do
     -- 0.45.9 hunt mode: once a deal is on the button, stop searching so the AH's message allowance is free for your
     -- Buy and Confirm. One check-search every c.hunt seconds (default 3) to see whether the deal is still there.
     if deal then
+      SN.lastDealT = GetTime()
       SN.huntT = SN.huntT or GetTime()
       if GetTime() - SN.huntT < (c.hunt or 3) then return end
       SN.huntT = GetTime()
@@ -9072,6 +9076,7 @@ do
     elseif verb == "every" and n and n >= 0.2 then c.every = n; P(("snipe: one search every %.2f s"):format(n))
     elseif verb == "sound" then c.sound = rest ~= "off"; P("snipe: sound on a deal " .. (c.sound and "on" or "off"))
     elseif verb == "life" or verb == "baitlife" then SN.LifeReport() return
+    elseif verb == "cycles" then SN.CycReport(tonumber(rest)) return
     elseif verb == "cycle" then
       if rest == "on" or rest == "off" then c.cycle = rest == "on" end
       local a, b = rest:match("^(%S+)%s+(%S+)$")
@@ -9083,6 +9088,9 @@ do
       elseif a == "retry" and v and v >= 0.2 then c.retry = v
       elseif a == "both" then c.fireBoth = b == "on"
       elseif a == "age" and v and v > 0 then c.fbAge = v
+      elseif a == "arms" then local t = {}; for x in b:gmatch("[^,]+") do local y = tonumber(x); if y then t[#t + 1] = y end end; if #t > 0 then c.arms = t end
+      elseif a == "maxwait" and v then c.maxWait = v
+      elseif a == "key" then c.tickKey = (b ~= "off") and b:upper() or nil; SN.wheelOn = nil; pcall(ClearOverrideBindings, _G.ForeverPlanSnipeWheel)
       elseif a == "cap" and v then c.fbCap = (v > 0) and math.floor(v * 10000 + 0.5) or nil end
       P(("snipe cycle %s: bait every %ds, %s, search every %.2fs for %ds after; start+confirm %s (list <= %.1fs old)"):format(c.cycle and "ON" or "off",
         c.baitEvery or 30, (c.cancelMs or 300) <= 0 and "no cancel" or ("cancel %d ms after created"):format(c.cancelMs or 300), c.fast or 0.6, c.fastFor or 10,
@@ -9317,6 +9325,7 @@ do
         x.tc and tostring(math.floor((x.tc - x.tp) * 1000 + 0.5)) or "?", how))
       P(("|cffffcc66%s @ %s bought %s ms after it went up|r"):format(x.name or "?", money(x.p), tostring(fromC or fromP)))
       SN.lastSale = { t = t, p = x.p, id = x.id, k = "sold" }
+      if SN.cyc and x.bait and not SN.cyc.soldAt and x.tp >= (SN.cyc.tP or 0) then SN.cyc.soldAt = GetTime() - SN.cyc.tG; SN.cyc.soldG = GetTime() end
       if SN.cb and SN.cb.aid == x.aid then SN.cb.done = true; SN.cb = nil end
       SN.holdUntil = 0
       SN.fastUntil = GetTime() + (SN.Cfg().fastFor or 10)
@@ -9373,7 +9382,80 @@ do
     end
   end
   -- cheap units from other sellers that appear after a bait sale: when do we first see them?
+  -- 0.49.0 experiment: one record per bait cycle. Each cycle gets a setting (arm) at random from c.arms (seconds of
+  -- quiet after the bait sold / the last deal vanished before the next bait), so all arms see the same market.
+  function SN.CycEnd()
+    local cy = SN.cyc
+    if not cy then return end
+    SN.cyc = nil
+    local rec = { at = time(), arm = cy.arm, sold = cy.soldAt and math.floor(cy.soldAt * 1000 + 0.5), dumpQ = cy.dumpQ or 0,
+                  dumpAt = cy.dumpAt and math.floor(cy.dumpAt * 1000 + 0.5), bought = cy.bought or 0, lost = cy.lost or 0,
+                  dur = math.floor((GetTime() - cy.tG) * 10 + 0.5) / 10, buys = cy.buys or 0 }
+    DB.cycles = DB.cycles or {}
+    table.insert(DB.cycles, rec)
+    while #DB.cycles > 3000 do table.remove(DB.cycles, 1) end
+    Log(("cycle #%d arm %ss: dur %.1fs, bait sold %s, dump %d units (first +%s ms), bought %d in %d buys, lost %d"):format(cy.n, tostring(cy.arm), rec.dur,
+      rec.sold and (rec.sold .. " ms") or "no", rec.dumpQ, tostring(rec.dumpAt), rec.bought, rec.buys, rec.lost))
+  end
+  function SN.CycStart(id, p)
+    SN.CycEnd()
+    local c = SN.Cfg()
+    local arms = c.arms or { 3, 10, 20 }
+    SN.cycN = (SN.cycN or 0) + 1
+    SN.cyc = { n = SN.cycN, arm = arms[math.random(#arms)], tG = GetTime(), id = id, p = p, prevQ = nil }
+  end
+  -- seconds until the next bait may go up (nil = now). Quiet point = when the bait sold or the last deal vanished,
+  -- whichever is later; a bait nobody buys is replaced after c.maxWait s. Never closer than c.minGap s.
+  function SN.CycLeft()
+    local c, now, cy = SN.Cfg(), GetTime(), SN.cyc
+    if not cy then
+      local l = (c.minGap or 3) - (now - (SN.lastBaitT or 0))
+      return l > 0 and l or nil
+    end
+    local l
+    if cy.soldG then
+      local quiet = math.max(cy.soldG, SN.lastDealT or 0)
+      l = (cy.arm or 10) - (now - quiet)
+    else
+      l = (c.maxWait or 40) - (now - cy.tG)
+    end
+    l = math.max(l, (c.minGap or 3) - (now - (SN.lastBaitT or 0)))
+    return l > 0 and l or nil
+  end
+  function SN.CycReady() return SN.CycLeft() == nil end
+  function SN.CycReport(sinceMin)
+    local L = DB.cycles or {}
+    local from = time() - (sinceMin or 600) * 60
+    local A = {}
+    for _, r in ipairs(L) do
+      if r.at >= from then
+        local a = A[r.arm or "?"] or { n = 0, sold = 0, dump = 0, dumpQ = 0, bought = 0, won = 0, lost = 0, dur = 0 }
+        A[r.arm or "?"] = a
+        a.n = a.n + 1; a.dur = a.dur + (r.dur or 0)
+        if r.sold then a.sold = a.sold + 1 end
+        if (r.dumpQ or 0) > 0 then a.dump = a.dump + 1 end
+        a.dumpQ = a.dumpQ + (r.dumpQ or 0); a.bought = a.bought + (r.bought or 0); a.lost = a.lost + (r.lost or 0)
+        if (r.bought or 0) > 0 then a.won = a.won + 1 end
+      end
+    end
+    for arm, a in pairs(A) do
+      P(("arm %ss: %d cycles, %.0fs each, bait sold %d%%, dump in %d%%, won %d of %d dumps, bought %d of %d dumped units, lost races %d, %.1f units/min"):format(tostring(arm), a.n,
+        a.dur / a.n, 100 * a.sold / a.n, 100 * a.dump / a.n, a.won, a.dump, a.bought, a.dumpQ, a.lost, a.dur > 0 and 60 * a.bought / a.dur or 0))
+    end
+  end
+  function SN.CycWatch(id, rows)
+    local cy = SN.cyc
+    if not cy or cy.id ~= id then return end
+    local q = 0
+    for _, r in ipairs(rows) do if r.unit <= cy.p and (r.qty or 0) > (r.own or 0) then q = q + (r.qty - (r.own or 0)) end end
+    if cy.prevQ and q > cy.prevQ then
+      cy.dumpQ = (cy.dumpQ or 0) + (q - cy.prevQ)
+      cy.dumpAt = cy.dumpAt or (GetTime() - cy.tG)
+    end
+    cy.prevQ = q
+  end
   function SN.DumpWatch(id, rows)
+    pcall(SN.CycWatch, id, rows)
     local ls = SN.lastSale
     if not ls or ls.id ~= id then return end
     local t = Now()
@@ -9672,19 +9754,19 @@ do
       if st == "confirm" then act = "confirm post"
       elseif st == "cancel" and cb and cb.aidT and (GetTime() - cb.aidT) * 1000 >= (c.cancelMs or 300)
              and not (C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady()) then act = "cancel"
-      elseif st == "post" and not ns.quotePending and not ns.pendingBuy and GetTime() - (SN.lastBaitT or 0) >= (c.baitEvery or 30) then act = "post" end
+      elseif st == "post" and not ns.quotePending and not ns.pendingBuy and SN.CycReady() then act = "post" end
       if act then
         ws.last = now
         ws.bait = (ws.bait or 0) + 1
         local okB, r = pcall(SN.BaitPress)
         Log(("wheel: bait %s -> %s"):format(act, tostring(okB and r or r)))
-        if act == "post" and okB and r == "post" then SN.cyc = { n = ((SN.cyc and SN.cyc.n) or 0) + 1, press = SN.Now() } end
+        if act == "post" and okB and r == "post" then local cb2 = SN.Cfg(); SN.CycStart(SN.Focus().id, (cb2.bait and cb2.bait[SN.Focus().id]) or 0) end
         ns.Refresh()
         return
       end
       if st == "cancel" or st == "cancelling" or st == "posting" or st == "finding" then ws.idle = ws.idle + 1 return end
-      local left = (c.baitEvery or 30) - (GetTime() - (SN.lastBaitT or 0))
-      if left > 0 then idle(("next bait in %.0fs"):format(left)) return end
+      local left = SN.CycLeft()
+      if left and left > 0 then idle(("next bait in %.0fs"):format(left)) return end
     end
     if not kind then idle(L) return end
     ws.last = now
@@ -9703,6 +9785,7 @@ do
     if want then
       local ok1, e1 = pcall(SetOverrideBindingClick, wb, true, "MOUSEWHEELUP", "ForeverPlanSnipeWheel", "LeftButton")
       local ok2, e2 = pcall(SetOverrideBindingClick, wb, true, "MOUSEWHEELDOWN", "ForeverPlanSnipeWheel", "LeftButton")
+      if SN.Cfg().tickKey then pcall(SetOverrideBindingClick, wb, true, SN.Cfg().tickKey, "ForeverPlanSnipeWheel", "LeftButton") end
       Log(("wheel bind: up %s, down %s, now bound to %s"):format(ok1 and "ok" or tostring(e1), ok2 and "ok" or tostring(e2), tostring(GetBindingAction and GetBindingAction("MOUSEWHEELUP", true))))
       P("|cff33ff33Snipe wheel ON|r: scroll over the game world to buy (camera zoom paused while the Snipe window is open)")
     else

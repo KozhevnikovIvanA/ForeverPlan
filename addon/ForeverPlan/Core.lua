@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.53.3"
+local VERSION = "0.53.4"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -932,11 +932,13 @@ local function OnCommodityResults(id)
   local n = C_AuctionHouse.GetNumCommoditySearchResults(id) or 0
   for i = 1, n do
     local r = C_AuctionHouse.GetCommoditySearchResultInfo(id, i)
+    if r and ns.RawRow then pcall(ns.RawRow, id, i, r) end
     if r then rows[#rows + 1] = { qty = r.quantity, unit = r.unitPrice, mine = r.containsOwnerItem or false,
                                   own = r.numOwnerItems or ((r.containsOwnerItem and r.quantity) or 0),
                                   owners = r.owners, nOwn = r.totalNumberOfOwners, aid = r.auctionID } end
   end
   table.sort(rows, function(a, b) return a.unit < b.unit end)
+  if ns.RawSearch then pcall(ns.RawSearch, id, n) end
   ns.search = { itemID = id, kind = "commodity", rows = rows, time = GetTime() }
   ns.searchCache[id] = ns.search
   SaveSample(id, "commodity", rows)
@@ -10177,6 +10179,76 @@ do
       P(line); Log("test report " .. line)
     end
   end
+  -- 0.53.4 raw AH log: what the game really sends, not what the docs say. While the AH is open, every event whose
+  -- name has AUCTION or COMMODITY in it is written with ALL its arguments; every search result row with an auction ID
+  -- not seen before is written with ALL its fields (the first search of an item writes 3 rows in full, then only new
+  -- ones). Lines: "<precise s> <server s> <what> <data>" in DB.raw (last ~8000).
+  ;(function()
+    local function Ser(v, d)
+      d = d or 0
+      local t = type(v)
+      if t == "string" then return '"' .. v:gsub("|", "!"):sub(1, 120) .. '"' end
+      if t ~= "table" then return tostring(v) end
+      if d >= 2 then return "{..}" end
+      local parts, n = {}, 0
+      for k, x in pairs(v) do
+        n = n + 1; if n > 30 then parts[#parts + 1] = "..."; break end
+        parts[#parts + 1] = tostring(k) .. "=" .. Ser(x, d + 1)
+      end
+      table.sort(parts)
+      return "{" .. table.concat(parts, ",") .. "}"
+    end
+    local function Raw(what, data)
+      if not DB then return end
+      local L = DB.raw; if not L then L = {}; DB.raw = L end
+      local tp = GetTimePreciseSec and GetTimePreciseSec() or GetTime()
+      L[#L + 1] = ("%.3f %d %s %s"):format(tp, GetServerTime and GetServerTime() or time(), what, data or "")
+      if #L > 9000 then local K = {}; for i = #L - 7999, #L do K[#K + 1] = L[i] end; DB.raw = K end
+    end
+    ns.Raw = Raw
+    local seen, nSeen, searched = {}, 0, {}
+    function ns.RawRow(id, i, r)
+      local aid = r.auctionID
+      local first = not searched[id]
+      if first and i > 3 then if aid then seen[aid] = true end return end
+      if aid and seen[aid] then return end
+      if aid then seen[aid] = true; nSeen = nSeen + 1; if nSeen > 60000 then seen, nSeen = {}, 0 end end
+      Raw(first and "row0" or "row", ("%d #%d %s"):format(id, i, Ser(r)))
+    end
+    function ns.RawSearch(id, n)
+      local tq = C_AuctionHouse.GetCommoditySearchResultsQuantity and C_AuctionHouse.GetCommoditySearchResultsQuantity(id)
+      local full = C_AuctionHouse.HasFullCommoditySearchResults and C_AuctionHouse.HasFullCommoditySearchResults(id)
+      if not searched[id] or (DB.rawEvery or 0) > 0 then
+        Raw("search", ("%d rows %s total %s full %s"):format(id, tostring(n), tostring(tq), tostring(full)))
+      end
+      searched[id] = true
+    end
+    -- all AH events while the AH is open (RegisterAllEvents catches ones the docs don't list)
+    local af = CreateFrame("Frame")
+    local skip = { COMMODITY_SEARCH_RESULTS_UPDATED = false }   -- kept: it is the search answer
+    local open = false
+    af:SetScript("OnEvent", function(_, e, ...)
+      if not open then return end
+      if not (e:find("AUCTION", 1, true) or e:find("COMMODITY", 1, true)) or skip[e] then return end
+      local args = { ... }
+      local parts = {}
+      for i = 1, select("#", ...) do parts[i] = Ser(args[i]) end
+      local extra = ""
+      if e == "COMMODITY_PRICE_UPDATED" and C_AuctionHouse.GetQuoteDurationRemaining then extra = " quoteLeft=" .. tostring(C_AuctionHouse.GetQuoteDurationRemaining()) end
+      Raw("ev", e .. "(" .. table.concat(parts, ", ") .. ")" .. extra)
+    end)
+    local gate = CreateFrame("Frame")
+    pcall(gate.RegisterEvent, gate, "AUCTION_HOUSE_SHOW"); pcall(gate.RegisterEvent, gate, "AUCTION_HOUSE_CLOSED")
+    gate:SetScript("OnEvent", function(_, e)
+      if e == "AUCTION_HOUSE_SHOW" then
+        open = true; searched = {}
+        local ok = pcall(af.RegisterAllEvents, af)
+        Raw("open", ok and "listening to all AH events" or "RegisterAllEvents not available")
+      else
+        Raw("close", ""); open = false; pcall(af.UnregisterAllEvents, af)
+      end
+    end)
+  end)()
   wb:SetScript("OnClick", function() SN.Wheel() end)
   function SN.WheelSync()
     local want = SN.Cfg().wheel == true and ns.ahOpen and w.f:IsShown() and not ns.ahNeutral

@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.52.0"
+local VERSION = "0.52.1"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -9557,6 +9557,14 @@ do
       if e == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
         Log("snipe: AH dropped a message (throttle)" .. ((cb and cb.sent) and " during bait cancel" or ""))
         if cb and cb.sent then cb.sent = nil end
+        -- 0.52.1: a price check sent in the last 2 s with no answer yet is the dropped message: forget it now, so the
+        -- next wheel tick asks again (it used to sit 2.5 s waiting for an answer that never comes)
+        local qpD = ns.quotePending
+        if qpD and qpD.t and GetTime() - qpD.t < 2 then
+          ns.quotePending = nil
+          Log(("snipe: price check %s x%d was the dropped one (sent %d ms ago), cleared"):format(tostring(qpD.probe or "buy"), qpD.qty or 0, math.floor((GetTime() - qpD.t) * 1000)))
+          ns.Refresh()
+        end
         if cb and not cb.ok and GetTime() - cb.t < 3 then
           Log(("snipe: bait post %d @%d DROPPED by AH throttle"):format(cb.id, cb.p)); P("|cffff5555bait post dropped: AH busy, place it again|r"); SN.cb = nil; ns.Refresh()
         end

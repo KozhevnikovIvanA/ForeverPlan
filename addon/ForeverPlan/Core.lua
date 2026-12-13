@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.53.1"
+local VERSION = "0.53.3"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -913,6 +913,7 @@ local function DoSearch(id)
   ns.search = { itemID = id, pending = true, time = GetTime(), tp = (GetTimePreciseSec and GetTimePreciseSec()) or GetTime(), rows = {} }
   local ok = call(C_AuctionHouse.SendSearchQuery, key, { { sortOrder = po, reverseSort = false } }, true)
   if not ok then ns.search = nil end
+  if ok and ns.SN and ns.SN.TR then pcall(ns.SN.TR, "s") end
   ns.Refresh()
 end
 
@@ -941,6 +942,8 @@ local function OnCommodityResults(id)
   SaveSample(id, "commodity", rows)
   if ns.RepostOnResults then local okR, errR = pcall(ns.RepostOnResults, id); if not okR then Log("repost: " .. tostring(errR)) end end
   ns.Refresh()
+  if ns.SN and ns.SN.TR then pcall(ns.SN.TR, "r") end
+  if ns.SN and ns.SN.Step then C_Timer.After(0, function() pcall(ns.SN.Step) end) end   -- 0.53.3: act on the new list now
 end
 
 local function OnItemResults(itemKey)
@@ -4849,7 +4852,8 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
       local extra = a1 and (a1 - q.maxUnit) * (q.qty or 1) or 0
       if a1 and (a1 <= q.maxUnit or (not q.strict and extra <= (tol.copper or 2000) and a1 <= q.maxUnit * (1 + (tol.pct or 0.5)))) then
         if a1 > q.maxUnit then P(("price moved to %s (max %s): +%s in total, accepted"):format(money(a1), money(q.maxUnit), money(extra))); Log(("quote %d over max by %d total, accepted"):format(q.itemID, extra)) end
-        ns.quote = { itemID = q.itemID, qty = q.qty, unit = a1, total = a2 }
+        ns.quote = { itemID = q.itemID, qty = q.qty, unit = a1, total = a2, qT = GetTime() }
+        if ns.SN and ns.SN.TR then pcall(ns.SN.TR, "q") end
       else
         pcall(C_AuctionHouse.CancelCommoditiesPurchase)
         if ns.snipeSt and q.st == ns.snipeSt then
@@ -4857,6 +4861,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
           P(("snipe: gone, quote %s > max %s (nothing paid)"):format(money(a1), money(q.maxUnit)))
           if ns.SN and ns.SN.cyc then ns.SN.cyc.lost = (ns.SN.cyc.lost or 0) + 1 end
           Log(("snipe quote %d x%d @%d > max %d, cancelled"):format(q.itemID, q.qty or 0, a1, q.maxUnit))
+          if ns.SN and ns.SN.TestCount then pcall(ns.SN.TestCount, "gone", q.qty) end
           local sc = ns.searchCache and ns.searchCache[q.itemID]; if sc then sc.time = 0 end
           if ns.SN then ns.SN.huntT = nil; if ns.SN.Kick then pcall(ns.SN.Kick, q.itemID) end end
         else
@@ -4879,6 +4884,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
       if pb then
         Log(("FAILED buy %s x%s (%s)"):format(pb.itemID or "?", pb.qty or "?", tostring(ns.lastError)))
         if ns.SN and ns.SN.cyc and pb.st == ns.snipeSt then ns.SN.cyc.lost = (ns.SN.cyc.lost or 0) + 1 end
+        if ns.SN and ns.SN.TestCount and pb.st == ns.snipeSt then pcall(ns.SN.TestCount, "fail", pb.qty); pcall(ns.SN.TR, "f") end
         P("|cffff5555purchase failed|r" .. (ns.lastError and (": " .. ns.lastError) or "") .. ". Not counted; press to retry.")
       end
       if pb and ns.snipeSt and pb.st == ns.snipeSt and ns.SN and ns.SN.Kick then pcall(ns.SN.Kick, pb.itemID) end
@@ -4888,6 +4894,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
   elseif e == "COMMODITY_PURCHASE_SUCCEEDED" then
     local pb = ns.pendingBuy
     ns.pendingBuy = nil
+    if pb and ns.snipeSt and pb.st == ns.snipeSt and ns.SN and ns.SN.TestCount then pcall(ns.SN.TestCount, "won", pb.qty); pcall(ns.SN.TR, "o") end
     if pb and pb.t then pcall(ns.TM, "confirm", GetTime() - pb.t, "ok"); Log(("timing: confirm answered in %d ms"):format(math.floor((GetTime() - pb.t) * 1000 + 0.5))) end
     if pb then
       pb.st.bought = (pb.st.bought or 0) + pb.qty
@@ -8979,7 +8986,8 @@ do
                    ns.snipeSt = ns.snipeSt or {}
                    ns.pendingBuy = { st = ns.snipeSt, itemID = q.itemID, qty = q.qty, unit = q.unit, t = t0 }
                    if call(C_AuctionHouse.ConfirmCommoditiesPurchase, q.itemID, q.qty) then
-                     Log(("snipe confirm %d x%d @%d"):format(q.itemID, q.qty, math.floor(q.unit)))
+                     Log(("snipe confirm %d x%d @%d, quote %s ms old"):format(q.itemID, q.qty, math.floor(q.unit), q.qT and tostring(math.floor((t0 - q.qT) * 1000 + 0.5)) or "?"))
+                     pcall(SN.TR, "c")
                      C_Timer.After(20, function() local p = ns.pendingBuy; if p and p.t == t0 then ns.pendingBuy = nil end end)
                    else ns.pendingBuy = nil end
                  end }
@@ -9006,6 +9014,7 @@ do
                  if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then busy = (busy and busy .. ", " or "") .. "AH busy" end
                  ns.quotePending = { itemID = h.id, qty = n, maxUnit = lim, strict = true, t = GetTime(), st = ns.snipeSt, busy = busy, both = both }
                  if not call(C_AuctionHouse.StartCommoditiesPurchase, h.id, n) then ns.quotePending = nil return end
+                 pcall(SN.TR, "p")
                  Log(("timing: price check sent %d x%d, list %d ms old%s%s"):format(h.id, n, math.floor((l and l.age or 0) * 1000 + 0.5),
                    busy and (" (" .. busy .. ")") or "", both and (", START+CONFIRM (worst case %d <= %d)"):format(wc, cap)
                    or (c.fireBoth ~= true and "")
@@ -9049,7 +9058,9 @@ do
     SN.huntT = nil
     C_Timer.After(0.05, function() if ns.ahOpen and not ns.quotePending and not ns.pendingBuy then pcall(DoSearch, id) end end)
   end
-  C_Timer.NewTicker(0.1, function()
+  -- 0.53.3: the snipe step is a function: the 0.1 s ticker runs it, and so do a fresh search result and the AH's
+  -- "ready" event, so the next search goes out the moment it is allowed instead of up to 0.1 s later
+  function SN.Step()
     if SN.WheelSync then pcall(SN.WheelSync) end
     if DB and not SN.reconciled then SN.reconciled = true; local okR, eR = pcall(SN.Reconcile); if not okR then Log("snipe reconcile: " .. tostring(eR)) end end
     if not DB or not ns.ahOpen then hadDeal = false return end
@@ -9057,6 +9068,7 @@ do
     local c = SN.Cfg()
     local w = WIN and WIN.snipe
     if c.auto == false or not (w and w.f and w.f:IsShown()) then return end
+    if c.test and c.test.on then pcall(SN.TestTick, c) end
     -- 0.45.4: never sit on a dead state
     -- 0.45.7: a Snipe purchase the AH never answered (no "done", no "failed") is cleared after 4 s, not 20
     local pb0 = ns.pendingBuy
@@ -9077,7 +9089,15 @@ do
     local deal, n, lim = FindDeal()
     if deal and not hadDeal and c.sound ~= false and PlaySound then pcall(PlaySound, 8959) end
     if deal and not hadDeal then
-      Log(("snipe: DEAL on the list: %d %s at <= %.4fg, refreshes paused until you buy (scroll)"):format(n or 0, ItemName(deal.id), (lim or 0) / 10000))
+      -- 0.53.3: how long since the last wheel tick when the deal showed up (a deal during a pause can't be raced)
+      local lt = SN.wst and SN.wst.lastTick
+      local gapMs = lt and math.floor((GetTime() - lt) * 1000 + 0.5)
+      local fair = gapMs ~= nil and gapMs <= 150
+      SN.dealRec = { t = GetTime(), n = n, fair = fair, arm = c.test and c.test.on and c.test.cur }
+      pcall(SN.TestCount, "deal", n)
+      local sAge = ns.search and ns.search.time and math.floor((GetTime() - ns.search.time) * 1000 + 0.5)
+      Log(("snipe: DEAL on the list: %d %s at <= %.4fg, list %s ms old, last tick %s ms ago%s%s"):format(n or 0, ItemName(deal.id), (lim or 0) / 10000,
+        tostring(sAge or "?"), tostring(gapMs or "none"), fair and "" or " (not spinning)", SN.dealRec.arm and (", test arm " .. SN.dealRec.arm .. " s") or ""))
     elseif hadDeal and not deal then
       Log("snipe: deal gone, refreshing again")
     end
@@ -9124,6 +9144,10 @@ do
     if not pick then return end
     lastAuto = GetTime()
     DoSearch(pick.id)
+  end
+  C_Timer.NewTicker(0.1, function()
+    local ok, e = pcall(SN.Step)
+    if not ok and tostring(e) ~= SN.stepErr then SN.stepErr = tostring(e); Log("snipe step error: " .. tostring(e)) end
   end)
   function SN.Command(arg)
     local c = SN.Cfg()
@@ -9139,6 +9163,28 @@ do
     elseif verb == "life" or verb == "baitlife" then SN.LifeReport() return
     elseif verb == "cycles" then SN.CycReport(tonumber(rest)) return
     elseif verb == "chat" then c.chat = rest ~= "off"; P("snipe events in chat " .. (c.chat and "ON" or "off") .. " (/fp snipe chat on|off)") return
+    elseif verb == "test" then
+      -- 0.53.3: /fp snipe test on|off|report|reset|per N|need N|arms 0.5,0.8,1.2
+      local a, b = rest:match("^(%S*)%s*(%S*)$")
+      c.test = c.test or { arms = { 0.5, 0.8, 1.2 }, per = 180, need = 30 }
+      local T = c.test
+      if a == "on" then
+        if not T.on then T.save = { every = c.every, fast = c.fast }; T.on = true; T.cur = nil; T.order = nil; T.doneMsg = nil end
+        P(("test ON: search gap rotates %s s, %d s each, until each has %d fair deals. Just spin."):format(table.concat(T.arms, "/"), T.per, T.need))
+      elseif a == "off" then
+        if T.on and T.cur and T.t0 and GetTime() >= T.t0 then local s = SN.TestStats(T.cur); s.sec = s.sec + math.floor(GetTime() - T.t0) end
+        T.on = false; T.cur = nil
+        if T.save then c.every, c.fast = T.save.every, T.save.fast; T.save = nil end
+        P(("test off, search gap back to %.2f s"):format(c.every or 0.5)); SN.TestReport()
+      elseif a == "report" then SN.TestReport()
+      elseif a == "reset" then DB.snipeTest = {}; T.doneMsg = nil; P("test counts cleared")
+      elseif a == "per" and tonumber(b) and tonumber(b) >= 30 then T.per = math.floor(tonumber(b)); P("test: " .. T.per .. " s per setting")
+      elseif a == "need" and tonumber(b) then T.need = math.floor(tonumber(b)); P("test: " .. T.need .. " fair deals per setting")
+      elseif a == "arms" and b ~= "" then
+        local t = {}; for x in b:gmatch("[^,]+") do local y = tonumber(x); if y and y >= 0.2 then t[#t + 1] = y end end
+        if #t >= 2 then T.arms = t; T.order = nil; P("test arms: " .. table.concat(t, "/") .. " s") end
+      else P("/fp snipe test on|off|report|reset|per N|need N|arms 0.5,0.8,1.2") end
+      return
     elseif verb == "probe" then
       local a, b = rest:match("^(%S*)%s*(%S*)$")
       local v = tonumber(b)
@@ -9752,10 +9798,11 @@ do
     local cq = SN.Cfg()
     local q = cq.baitQ or 1
     if cq.baitQs and #cq.baitQs > 0 then q = cq.baitQs[math.random(#cq.baitQs)] end
-    q = math.max(1, math.min(q, GetItemCount(h.id) or 1))
+    q = math.max(1, math.min(q, ItemCount(h.id)))
     PostNow({ duration = 1 }, h.id, bag, slot, info, q, p)
     SN.lastBaitQ = q
     SN.lastPostG = { t = GetTime(), p = p, q = q }
+    pcall(SN.TR, "b")
     Log(("snipe: bait post %d x%d @%d (ceiling %d)"):format(h.id, q, p, SN.Cap(h)))
     if ns.postConfirm then SN.cbPend = { id = h.id, p = p } else SN.AfterPost(h.id, p, true) end
     local c = SN.Cfg(); c.baits = c.baits or {}
@@ -9968,6 +10015,7 @@ do
     local ws = SN.wst
     ws.ticks = ws.ticks + 1
     local now = GetTime()
+    pcall(SN.TK)
     -- 0.49.1: longest pause between ticks in this cycle (cycles with gaps are left out of the comparison)
     -- 0.49.3: only a gap that ends while a deal or quote is live can cost a race; idle gaps don't count
     local live = (SN.lastDealT and now - SN.lastDealT < 1) or ns.quote or ns.quotePending
@@ -10036,6 +10084,98 @@ do
     local okR, eR = pcall(d.run)
     if not okR then Log("wheel run error: " .. tostring(eR)) end
     ns.Refresh()
+  end
+  -- 0.53.3 throttle tape: every AH throttled-message event plus what we sent/received, with precise times, so the
+  -- real AH budget and queue waits can be read off afterwards. Codes: Q queued, S sent, R response, D dropped,
+  -- Y system ready | s search sent, r results, p price check sent, q quote, c confirm sent, o bought, f failed, b bait
+  ;(function()   -- a function, not a do-block: the main chunk is at Lua's 200-locals limit
+    local tf = CreateFrame("Frame")
+    local codes = { AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED = "Q", AUCTION_HOUSE_THROTTLED_MESSAGE_SENT = "S",
+      AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED = "R", AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED = "D",
+      AUCTION_HOUSE_THROTTLED_SYSTEM_READY = "Y" }
+    for e in pairs(codes) do pcall(tf.RegisterEvent, tf, e) end
+    local function TP() return GetTimePreciseSec and GetTimePreciseSec() or GetTime() end
+    local lastRef = 0
+    function SN.TR(code)
+      if not DB then return end
+      local L = DB.thr; if not L then L = {}; DB.thr = L end
+      local tp = TP()
+      -- a wall-clock anchor once a minute so the tape lines up with the log
+      if tp - lastRef > 60 then lastRef = tp; L[#L + 1] = ("%.3f @%d"):format(tp, time()) end
+      L[#L + 1] = ("%.3f %s"):format(tp, code)
+      if #L > 12000 then local K = {}; for i = #L - 9999, #L do K[#K + 1] = L[i] end; DB.thr = K end
+    end
+    -- wheel ticks: precise times (a ring of 30000, ~25 min of steady spinning) for the tick-gap distribution
+    function SN.TK()
+      if not DB then return end
+      local L = DB.ticks; if not L then L = {}; DB.ticks = L end
+      local tp = TP()
+      if #L == 0 or tp - (SN.tkRef or 0) > 60 then SN.tkRef = tp; L[#L + 1] = -time() end   -- negative = wall-clock anchor
+      L[#L + 1] = math.floor(tp * 1000 + 0.5) / 1000
+      if #L > 33000 then local K = {}; for i = #L - 29999, #L do K[#K + 1] = L[i] end; DB.ticks = K end
+    end
+    tf:SetScript("OnEvent", function(_, e)
+      pcall(SN.TR, codes[e] or e)
+      if e == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" and SN.Step then C_Timer.After(0, function() pcall(SN.Step) end) end
+    end)
+  end)()
+  -- 0.53.3 search-gap test: rotate c.every through the arms (shuffled each round), c.test.per s each; count deals,
+  -- "fair" deals (a wheel tick within 150 ms before the deal showed up) and what came of them, per arm
+  function SN.TestStats(arm)
+    DB.snipeTest = DB.snipeTest or {}
+    local k = ("%.2f"):format(arm)
+    local s = DB.snipeTest[k]; if not s then s = { deals = 0, fair = 0, won = 0, units = 0, gone = 0, fail = 0, fwon = 0, funits = 0, fgone = 0, ffail = 0, sec = 0 }; DB.snipeTest[k] = s end
+    return s
+  end
+  function SN.TestCount(kind, qty)
+    local c = SN.Cfg(); local T = c.test
+    if not (T and T.on and T.cur) then return end
+    local s = SN.TestStats(T.cur)
+    local d = SN.dealRec
+    local fair = d and d.fair and GetTime() - d.t < 6
+    if kind == "deal" then s.deals = s.deals + 1; if d and d.fair then s.fair = s.fair + 1 end
+    elseif kind == "won" then s.won = s.won + 1; s.units = s.units + (qty or 0); if fair then s.fwon = s.fwon + 1; s.funits = s.funits + (qty or 0) end
+    elseif kind == "gone" then s.gone = s.gone + 1; if fair then s.fgone = s.fgone + 1 end
+    elseif kind == "fail" then s.fail = s.fail + 1; if fair then s.ffail = s.ffail + 1 end end
+  end
+  function SN.TestLine(c)
+    local T = c.test
+    local parts = {}
+    for _, a in ipairs(T.arms) do
+      local s = SN.TestStats(a)
+      parts[#parts + 1] = ("%s%.1fs: %d/%d fair, won %d (%d u)%s"):format(a == T.cur and "|cff33ff33>" or "", a, s.fair, T.need or 30, s.fwon, s.funits, a == T.cur and "|r" or "")
+    end
+    return "test " .. table.concat(parts, " | ")
+  end
+  function SN.TestTick(c)
+    local T = c.test
+    local now = GetTime()
+    if T.cur and T.t0 and now >= T.t0 and now - T.t0 < (T.per or 180) then return end
+    if T.cur and T.t0 and now >= T.t0 then local s = SN.TestStats(T.cur); s.sec = s.sec + math.floor(now - T.t0) end
+    if not T.order or (T.k or 0) >= #T.order then
+      T.order = {}; for i, v in ipairs(T.arms) do T.order[i] = v end
+      for i = #T.order, 2, -1 do local j = math.random(i); T.order[i], T.order[j] = T.order[j], T.order[i] end
+      T.k = 0
+    end
+    T.k = T.k + 1
+    T.cur = T.order[T.k]; T.t0 = now
+    c.every = T.cur; c.fast = T.cur
+    Log(("test: arm %.2f s for %d s"):format(T.cur, T.per or 180))
+    P(SN.TestLine(c))
+    local done = true
+    for _, a in ipairs(T.arms) do if SN.TestStats(a).fair < (T.need or 30) then done = false end end
+    if done and not T.doneMsg then T.doneMsg = true; P("|cff33ff33test: every setting has " .. (T.need or 30) .. "+ fair deals: /fp snipe test report|r") end
+  end
+  function SN.TestReport()
+    local c = SN.Cfg(); local T = c.test or { arms = { 0.5, 0.8, 1.2 } }
+    P("search-gap test (fair = a wheel tick within 150 ms before the deal showed up):")
+    for _, a in ipairs(T.arms) do
+      local s = SN.TestStats(a)
+      local line = ("%.1fs: %d min, deals %d, fair %d | fair: won %d (%d units), gone %d, failed %d, win rate %s | all: won %d (%d units), gone %d, failed %d")
+        :format(a, math.floor(s.sec / 60), s.deals, s.fair, s.fwon, s.funits, s.fgone, s.ffail,
+          (s.fwon + s.fgone + s.ffail) > 0 and (math.floor(100 * s.fwon / (s.fwon + s.fgone + s.ffail) + 0.5) .. "%") or "-", s.won, s.units, s.gone, s.fail)
+      P(line); Log("test report " .. line)
+    end
   end
   wb:SetScript("OnClick", function() SN.Wheel() end)
   function SN.WheelSync()

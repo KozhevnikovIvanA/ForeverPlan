@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.46.7"
+local VERSION = "0.46.8"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -9458,12 +9458,23 @@ do
     local ws = SN.wst
     ws.ticks = ws.ticks + 1
     local now = GetTime()
+    if ws.ticks == 1 then P("|cff33ff33wheel: scroll ticks are reaching the addon|r"); Log("wheel: first tick") end
     if now - (ws.last or 0) < 0.05 then return end   -- one action per 50 ms at most
     local okD, d = pcall(SN.Decide)
-    if not (okD and d and d.run and d.label) then ws.idle = ws.idle + 1 return end
+    local function idle(why)
+      ws.idle = ws.idle + 1
+      if now - (ws.idleMsg or 0) > 3 then
+        ws.idleMsg = now
+        local t = tostring(why):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+        P("wheel: nothing to do (" .. t .. ")"); Log("wheel idle: " .. t)
+      end
+    end
+    if not okD then idle("error: " .. tostring(d)) return end
+    if not (d and d.label) then idle("no state") return end
+    if not d.run then idle(d.label) return end
     local L = d.label
     local kind = (L:find("^Confirm") and "confirm") or (L:find("Buy %d") and "buy") or nil
-    if not kind then ws.idle = ws.idle + 1 return end
+    if not kind then idle(L) return end
     ws.last = now
     ws[kind] = ws[kind] + 1
     Log(("wheel: %s (%s)"):format(kind, L:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")))
@@ -9474,11 +9485,13 @@ do
   wb:SetScript("OnClick", function() SN.Wheel() end)
   function SN.WheelSync()
     local want = SN.Cfg().wheel == true and ns.ahOpen and w.f:IsShown() and not ns.ahNeutral
+    want = want and true or false
     if want == (SN.wheelOn or false) then return end
     if InCombatLockdown and InCombatLockdown() then return end
     if want then
-      SetOverrideBindingClick(wb, true, "MOUSEWHEELUP", "ForeverPlanSnipeWheel")
-      SetOverrideBindingClick(wb, true, "MOUSEWHEELDOWN", "ForeverPlanSnipeWheel")
+      local ok1, e1 = pcall(SetOverrideBindingClick, wb, true, "MOUSEWHEELUP", "ForeverPlanSnipeWheel", "LeftButton")
+      local ok2, e2 = pcall(SetOverrideBindingClick, wb, true, "MOUSEWHEELDOWN", "ForeverPlanSnipeWheel", "LeftButton")
+      Log(("wheel bind: up %s, down %s, now bound to %s"):format(ok1 and "ok" or tostring(e1), ok2 and "ok" or tostring(e2), tostring(GetBindingAction and GetBindingAction("MOUSEWHEELUP", true))))
       P("|cff33ff33Snipe wheel ON|r: scroll over the game world to buy (camera zoom paused while the Snipe window is open)")
     else
       ClearOverrideBindings(wb)

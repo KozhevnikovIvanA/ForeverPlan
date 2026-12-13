@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.49.3"
+local VERSION = "0.49.4"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -9090,6 +9090,8 @@ do
       elseif a == "retry" and v and v >= 0.2 then c.retry = v
       elseif a == "both" then c.fireBoth = b == "on"
       elseif a == "age" and v and v > 0 then c.fbAge = v
+      elseif a == "wait" and v and v >= 0 then c.baitWait = v; c.experiment = nil
+      elseif a == "experiment" then c.experiment = b == "on"
       elseif a == "arms" then local t = {}; for x in b:gmatch("[^,]+") do local y = tonumber(x); if y then t[#t + 1] = y end end; if #t > 0 then c.arms = t end
       elseif a == "maxwait" and v then c.maxWait = v
       elseif a == "key" then c.tickKey = (b ~= "off") and b:upper() or nil; SN.wheelOn = nil; pcall(ClearOverrideBindings, _G.ForeverPlanSnipeWheel)
@@ -9403,7 +9405,8 @@ do
   function SN.CycStart(id, p)
     SN.CycEnd()
     local c = SN.Cfg()
-    local arms = c.arms or { 10, 20, 30 }
+    -- 0.49.4: fixed 10 s wait after the last deal/sale (the experiment arms only apply with c.experiment = true)
+    local arms = (c.experiment and c.arms) or { c.baitWait or 10 }
     SN.cycN = (SN.cycN or 0) + 1
     SN.cyc = { n = SN.cycN, arm = arms[math.random(#arms)], tG = GetTime(), id = id, p = p, prevQ = nil }
   end

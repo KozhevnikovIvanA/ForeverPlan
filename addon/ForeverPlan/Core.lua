@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.46.10"
+local VERSION = "0.47.2"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8998,7 +8998,8 @@ do
     end
     if ns.pc or ns.quote or ns.quotePending or ns.pendingBuy then return end
     if SN.holdUntil and GetTime() < SN.holdUntil then return end
-    if SN.BaitHover and SN.BaitHover() and not deal then return end   -- 0.46.3: keep the AH queue free for your bait press
+    if c.cycle and SN.cb and not SN.cb.done and GetTime() - SN.cb.t < 6 then return end
+    if not c.cycle and SN.BaitHover and SN.BaitHover() and not deal then return end   -- 0.46.3: keep the AH queue free for your bait press
     -- 0.45.9 hunt mode: once a deal is on the button, stop searching so the AH's message allowance is free for your
     -- Buy and Confirm. One check-search every c.hunt seconds (default 3) to see whether the deal is still there.
     if deal then
@@ -9009,7 +9010,9 @@ do
       SN.huntT = nil
     end
     if ns.search and ns.search.pending and GetTime() - (ns.search.time or 0) < 3 then return end
-    if GetTime() - lastAuto < (c.every or 0.5) then return end
+    local every = c.every or 0.5
+    if SN.fastUntil and GetTime() < SN.fastUntil then every = math.min(every, c.fast or 0.25) end
+    if GetTime() - lastAuto < every then return end
     if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
     local pick = deal or Oldest()
     if not pick then return end
@@ -9028,6 +9031,18 @@ do
     elseif verb == "every" and n and n >= 0.2 then c.every = n; P(("snipe: one search every %.2f s"):format(n))
     elseif verb == "sound" then c.sound = rest ~= "off"; P("snipe: sound on a deal " .. (c.sound and "on" or "off"))
     elseif verb == "life" or verb == "baitlife" then SN.LifeReport() return
+    elseif verb == "cycle" then
+      if rest == "on" or rest == "off" then c.cycle = rest == "on" end
+      local a, b = rest:match("^(%S+)%s+(%S+)$")
+      local v = tonumber(b)
+      if a == "every" and v and v >= 3 then c.baitEvery = v
+      elseif a == "cancel" and v and v >= 0 then c.cancelMs = v
+      elseif a == "fast" and v and v >= 0.1 then c.fast = v
+      elseif a == "fastfor" and v and v >= 0 then c.fastFor = v
+      elseif a == "retry" and v and v >= 0.2 then c.retry = v end
+      P(("snipe cycle %s: bait every %ds, cancel %d ms after created, search every %.2fs for %ds after"):format(c.cycle and "ON" or "off",
+        c.baitEvery or 30, c.cancelMs or 300, c.fast or 0.25, c.fastFor or 10))
+      return
     elseif verb == "timing" then
       for _, k in ipairs({ "search", "price", "confirm" }) do
         local L, v = (DB.tm and DB.tm[k]) or {}, {}
@@ -9187,12 +9202,17 @@ do
   -- by the sellers' bots, then pulled before the buyer bot takes it; only the 5c deposit is lost. Right-click = back.
   function SN.CbActive()
     local cb = SN.cb
+    if cb and cb.sent and cb.sentT and GetTime() - cb.sentT > (SN.Cfg().retry or 0.7) and not cb.done then
+      if (cb.tries or 0) >= 6 then Log(("snipe: bait %d @%d cancel never confirmed after %d tries"):format(cb.id, cb.p, cb.tries)); SN.cb = nil; return nil end
+      cb.sent = nil   -- allow another cancel
+      Log(("snipe: bait %d @%d cancel not confirmed in %.1fs, will send again (try %d)"):format(cb.id, cb.p, SN.Cfg().retry or 0.7, (cb.tries or 0) + 1))
+    end
     if cb and not cb.ok and GetTime() - cb.t > 2.5 then
       Log(("snipe: bait post %d @%d not accepted by the AH after 2.5s (no deposit)"):format(cb.id, cb.p))
       P("|cffff5555bait post didn't go through (no deposit taken): place it again|r")
       SN.cb = nil
     end
-    if cb and (GetTime() - cb.t > 15 or not ns.ahOpen) then
+    if cb and (GetTime() - cb.t > (cb.sentT and 30 or 15) or not ns.ahOpen) then
       if not cb.sent then Log(("snipe: bait %d @%d cancel window closed (%.0fs)"):format(cb.id, cb.p, GetTime() - cb.t)) end
       SN.cb = nil
     end
@@ -9251,7 +9271,10 @@ do
       Log(("precise: %d @%d BOUGHT %s ms after created (%d ms after press; created took %s ms) [%s]"):format(x.id, x.p, tostring(fromC), fromP,
         x.tc and tostring(math.floor((x.tc - x.tp) * 1000 + 0.5)) or "?", how))
       P(("|cffffcc66%s @ %s bought %s ms after it went up|r"):format(x.name or "?", money(x.p), tostring(fromC or fromP)))
-      SN.lastSale = { t = t, p = x.p, id = x.id }
+      SN.lastSale = { t = t, p = x.p, id = x.id, k = "sold" }
+      if SN.cb and SN.cb.aid == x.aid then SN.cb.done = true; SN.cb = nil end
+      SN.holdUntil = 0
+      SN.fastUntil = GetTime() + (SN.Cfg().fastFor or 10)
       PTLog({ k = "sold", id = x.id, p = x.p, created = x.tc and math.floor((x.tc - x.tp) * 1000 + 0.5), life = fromC, press = fromP, how = how })
     end
     pf:SetScript("OnEvent", function(_, e, msg, a2, a3)
@@ -9310,8 +9333,8 @@ do
     for _, r in ipairs(rows) do if r.unit <= ls.p and (r.qty or 0) > (r.own or 0) then q = q + (r.qty - (r.own or 0)) end end
     local st = ns.search and ns.search.tp
     if q > (ls.q or 0) then
-      Log(("precise: dump seen %d units <= %d, %d ms after the bait sale (search sent %s ms after the sale)"):format(q - (ls.q or 0), ls.p,
-        math.floor((t - ls.t) * 1000 + 0.5), st and tostring(math.floor((st - ls.t) * 1000 + 0.5)) or "?"))
+      Log(("precise: dump seen %d units <= %d, %d ms after the bait %s (search sent %s ms after)"):format(q - (ls.q or 0), ls.p,
+        math.floor((t - ls.t) * 1000 + 0.5), ls.k or "sale", st and tostring(math.floor((st - ls.t) * 1000 + 0.5)) or "?"))
       PTLog({ k = "dump", id = id, p = ls.p, q = q - (ls.q or 0), after = math.floor((t - ls.t) * 1000 + 0.5), sent = st and math.floor((st - ls.t) * 1000 + 0.5) })
     end
     ls.q = math.max(ls.q or 0, q)
@@ -9352,6 +9375,8 @@ do
         return
       end
       if e == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
+        Log("snipe: AH dropped a message (throttle)" .. ((cb and cb.sent) and " during bait cancel" or ""))
+        if cb and cb.sent then cb.sent = nil end
         if cb and not cb.ok and GetTime() - cb.t < 3 then
           Log(("snipe: bait post %d @%d DROPPED by AH throttle"):format(cb.id, cb.p)); P("|cffff5555bait post dropped: AH busy, place it again|r"); SN.cb = nil; ns.Refresh()
         end
@@ -9367,6 +9392,7 @@ do
         -- or gone (cancelled).
         local lc = SN.lastCancel
         lc.ack = e
+        if e == "AUCTION_CANCELED" and SN.cb and SN.cb.aid == lc.aid then SN.cb.done = true; SN.cb = nil end
         Log(("snipe: bait cancel answer %s for %d @%d, checking owned list"):format(e, lc.id, lc.p))
         C_Timer.After(0.3, SN.QueryOwn)
         C_Timer.After(1.5, function() if SN.lastCancel == lc then SN.QueryOwn() end end)
@@ -9391,6 +9417,7 @@ do
     DB.baitCancel = DB.baitCancel or {}
     local rec = DB.baitCancel[#DB.baitCancel]
     if rec and rec.aid == lc.aid then rec.res = res end
+    if SN.cb and SN.cb.aid == lc.aid then SN.cb.done = true; SN.cb = nil end
     if res == "cancelled" then
       Log(("snipe: bait cancel CONFIRMED %d @%d after %.1fs (not in owned list)"):format(lc.id, lc.p, lc.up or 0))
       P(("|cff33ff33bait %s cancelled after %.1fs|r (comes back by mail)"):format(money(lc.p), lc.up or 0))
@@ -9406,7 +9433,10 @@ do
     if not ns.ahOpen then return nil, "open the AH" end
     if ns.postConfirm then return "confirm" end
     local cb = SN.CbActive()
-    if cb then return cb.aid and "cancel" or (cb.ok and "finding" or "posting"), nil, cb.p end
+    if cb then
+      if cb.sent then return "cancelling", nil, cb.p end
+      return cb.aid and "cancel" or (cb.ok and "finding" or "posting"), nil, cb.p
+    end
     if not p then return nil, "type a price" end
     if p >= SN.Cap(h) then return nil, ("must be under ceiling %s"):format(G(SN.Cap(h))) end
     if ItemCount(h.id) < 1 then return nil, "no " .. ItemName(h.id) .. " in bags" end
@@ -9416,6 +9446,7 @@ do
     local st, why, p = SN.BaitState()
     if st == "confirm" then bb:SetText("Confirm bait post"); bb:Enable()
     elseif st == "cancel" then bb:SetText(("|cffff6666Cancel bait|r @ %s (%.1fs up)"):format(money(p), GetTime() - SN.cb.t)); bb:Enable()
+    elseif st == "cancelling" then bb:SetText(("Cancelling bait @ %s... (%.1fs up)"):format(money(p), GetTime() - SN.cb.t)); bb:Disable()
     elseif st == "finding" then bb:SetText(("Cancel bait @ %s: finding it... (%.1fs)"):format(money(p), GetTime() - SN.cb.t)); bb:Enable()
     elseif st == "posting" then bb:SetText(("Bait @ %s: waiting for the AH... (%.1fs)"):format(money(p), GetTime() - SN.cb.t)); bb:Disable()
     elseif st == "post" then bb:SetText(("Place bait: 1 %s @ %s"):format(ItemName(SN.Focus().id), money(p))); bb:Enable()
@@ -9428,6 +9459,10 @@ do
       if SN.cb then Log(("snipe: bait %d @%d kept (right-click)"):format(SN.cb.id, SN.cb.p)); SN.cb = nil end
       ns.Refresh() return
     end
+    SN.BaitPress()
+  end)
+  -- one press of the bait button (also used by the wheel cycle); returns what it did
+  function SN.BaitPress()
     local st, why, p = SN.BaitState()
     if st == "confirm" then
       local pc = ns.postConfirm
@@ -9436,10 +9471,10 @@ do
       else call(C_AuctionHouse.ConfirmPostItem, pc.loc, pc.dur, pc.qty, nil, pc.price) end
       if SN.cbPend then SN.AfterPost(SN.cbPend.id, SN.cbPend.p, true); SN.cbPend = nil end
       ns.Refresh()
-      return
+      return "confirm"
     end
-    if st == "posting" then return end
-    if st == "finding" then SN.QueryOwn(); P("bait cancel: still looking up the listing, press again"); return end
+    if st == "posting" or st == "cancelling" then return end
+    if st == "finding" then SN.QueryOwn(); P("bait cancel: still looking up the listing, press again"); return "find" end
     if st == "cancel" then
       local cb = SN.cb
       if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
@@ -9456,12 +9491,20 @@ do
         table.insert(DB.baitCancel, { t = time(), id = cb.id, p = cb.p, up = math.floor(up * 10 + 0.5) / 10, aid = cb.aid })
         while #DB.baitCancel > 2000 do table.remove(DB.baitCancel, 1) end
         for _, b in ipairs(SN.Cfg().baits or {}) do if b.id == cb.id and b.p == cb.p and time() - b.t < 30 then b.cancel = true end end
-        SN.cb = nil
-        C_Timer.After(0.5, SN.QueryOwn)
+        -- 0.47.1: keep the bait in cancel mode until the AH confirms (AUCTION_CANCELED) or it sells; a cancel can be
+        -- dropped silently when the AH is busy, so it may be sent again after 1.5 s
+        cb.sentT = GetTime(); cb.tries = (cb.tries or 0) + 1
+        -- 0.47.0: search fast right after the cancel: the sellers' dumps come within seconds
+        local c = SN.Cfg()
+        SN.holdUntil = 0
+        SN.fastUntil = GetTime() + (c.fastFor or 10)
+        SN.lastSale = { t = SN.Now(), p = cb.p, id = cb.id, k = "cancel" }
+        if SN.cyc then SN.cyc.cancelAt = SN.Now() end
       end
-      ns.Refresh() return
+      ns.Refresh() return ok and "cancel" or nil
     end
     if st ~= "post" then P("snipe bait: " .. tostring(why)) return end
+    SN.lastBaitT = GetTime()
     -- 0.46.3: no refusal when the AH is busy (Snipe's own 0.5 s search was in flight on almost every press). Searches
     -- stop while the mouse is on this button, so the queue is empty by the time you click.
     if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
@@ -9478,7 +9521,8 @@ do
     while #c.baits > 1000 do table.remove(c.baits, 1) end
     local sc = ns.searchCache and ns.searchCache[h.id]; if sc then sc.time = 0 end
     ns.Refresh()
-  end)
+    return "post"
+  end
   -- 0.46.0: bait ladder: 1 unit per rung, from a start price down by a step %, one key press per rung
   local yL = -342
   Txt("Ladder", 10, yL)
@@ -9567,6 +9611,31 @@ do
     if not d.run then idle(d.label) return end
     local L = d.label
     local kind = (L:find("^Confirm") and "confirm") or (L:find("Buy %d") and "buy") or nil
+    if not kind and SN.Cfg().cycle then
+      -- 0.47.0 bait cycle: place a bait at most every c.baitEvery s, cancel it c.cancelMs after the AH created it,
+      -- then search fast and buy whatever the sellers dump (buy/confirm above take priority on every tick)
+      local c = SN.Cfg()
+      local okS, st = pcall(SN.BaitState)
+      st = okS and st or nil
+      local cb = SN.cb
+      local act
+      if st == "confirm" then act = "confirm post"
+      elseif st == "cancel" and cb and cb.aidT and (GetTime() - cb.aidT) * 1000 >= (c.cancelMs or 300)
+             and not (C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady()) then act = "cancel"
+      elseif st == "post" and not ns.quotePending and not ns.pendingBuy and GetTime() - (SN.lastBaitT or 0) >= (c.baitEvery or 30) then act = "post" end
+      if act then
+        ws.last = now
+        ws.bait = (ws.bait or 0) + 1
+        local okB, r = pcall(SN.BaitPress)
+        Log(("wheel: bait %s -> %s"):format(act, tostring(okB and r or r)))
+        if act == "post" and okB and r == "post" then SN.cyc = { n = ((SN.cyc and SN.cyc.n) or 0) + 1, press = SN.Now() } end
+        ns.Refresh()
+        return
+      end
+      if st == "cancel" or st == "cancelling" or st == "posting" or st == "finding" then ws.idle = ws.idle + 1 return end
+      local left = (c.baitEvery or 30) - (GetTime() - (SN.lastBaitT or 0))
+      if left > 0 then idle(("next bait in %.0fs"):format(left)) return end
+    end
     if not kind then idle(L) return end
     ws.last = now
     ws[kind] = ws[kind] + 1

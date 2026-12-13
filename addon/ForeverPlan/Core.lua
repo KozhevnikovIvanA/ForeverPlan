@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.50.0"
+local VERSION = "0.50.3"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -4914,7 +4914,13 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
     end
   elseif e == "AUCTION_HOUSE_SHOW_ERROR" then
     ns.lastError = "AH error " .. tostring(a1)
-    Log(ns.lastError)
+    do
+      local S, now = ns.SN, GetTime()
+      local ctx = ""
+      if S and S.probeSentT and now - S.probeSentT < 10 then ctx = (" | probe sent %d ms ago, pending %s, last answer %s"):format(math.floor((now - S.probeSentT) * 1000), tostring(ns.quotePending and ns.quotePending.probe), S.probeAnsT and (math.floor((now - S.probeAnsT) * 1000) .. " ms ago") or "none") end
+      if ns.search and ns.search.time and now - ns.search.time < 3 then ctx = ctx .. (" | search %d ms ago"):format(math.floor((now - ns.search.time) * 1000)) end
+      Log(ns.lastError .. ctx)
+    end
     -- 0.45.7: an AH error right after a Snipe Confirm = that purchase failed
     local pbE = ns.pendingBuy
     if pbE and ns.snipeSt and pbE.st == ns.snipeSt and GetTime() - (pbE.t or 0) < 5 then
@@ -8997,7 +9003,10 @@ do
     if not (w and w.f and w.f:IsShown()) then SN.huntT = nil return false end
     return SN.huntT ~= nil or (ns.quotePending ~= nil and tracked[ns.quotePending.itemID] ~= nil) or (ns.quote ~= nil and tracked[ns.quote.itemID] ~= nil)
   end
+  -- 0.50.3: the wheel is probing (ticked in the last 2 s): extra searches only steal the AH queue from the probes
+  function SN.Probing() local c = SN.Cfg(); return c.probe and SN.wst and SN.wst.lastTick and GetTime() - SN.wst.lastTick < 2 end
   function SN.Kick(id)
+    if SN.Probing() then return end
     lastAuto = 0
     SN.huntT = nil
     C_Timer.After(0.05, function() if ns.ahOpen and not ns.quotePending and not ns.pendingBuy then pcall(DoSearch, id) end end)
@@ -9065,7 +9074,7 @@ do
     local every = c.every or 0.5
     if SN.fastUntil and GetTime() < SN.fastUntil then every = math.min(every, c.fast or 0.6) end
     -- 0.50.0: while the wheel is probing, searches only refresh the picture now and then (the probes find the dumps)
-    if c.probe and SN.wst and SN.wst.lastTick and GetTime() - SN.wst.lastTick < 2 then every = math.max(every, c.probeSearch or 5) end
+    if SN.Probing() then every = math.max(every, c.probeSearch or 5); if deal and GetTime() - lastAuto < every then return end end
     if GetTime() - lastAuto < every then return end
     if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
     local pick = deal or Oldest()
@@ -9093,7 +9102,9 @@ do
       elseif a == "n" and v and v >= 1 then c.probeN = math.floor(v); SN.pr = nil
       elseif a == "search" and v and v >= 0.5 then c.probeSearch = v
       elseif a == "qtest" then c.probe = true; SN.pr = SN.pr or {}; SN.pr.qtest = true; P("probe: next tick quotes 5 and the one after confirms 1")
-      elseif a == "stats" then pcall(SN.ProbeSum, true) end
+      elseif a == "stats" then pcall(SN.ProbeSum, true)
+      elseif a == "debug" then c.probeDebug = b ~= "off"
+      elseif a == "cancel" then c.probeCancel = b == "on" end
       P(("snipe probe %s: %d units per check, a search every %gs while the wheel ticks"):format(c.probe and "ON" or "off", c.probeN or 50, c.probeSearch or 5))
       return
     elseif verb == "cycle" then
@@ -9504,7 +9515,7 @@ do
     if isBait and not (cc.cycle and (cc.cancelMs or 300) <= 0) then SN.cb = { id = id, p = p, t = GetTime(), money = GetMoney() } end
     for _, d in ipairs({ 4, 6, 8 }) do
       C_Timer.After(d, function()
-        if not ns.ahOpen or ns.quotePending or ns.pendingBuy or ns.postConfirm or SN.huntT then return end
+        if not ns.ahOpen or ns.quotePending or ns.pendingBuy or ns.postConfirm or SN.huntT or SN.Probing() then return end
         if SN.cb and SN.BaitHover and SN.BaitHover() then return end   -- a cancel press is coming: keep the queue free
         if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
         if Searching(id) then return end
@@ -9783,7 +9794,8 @@ do
     ns.quotePending = { itemID = h.id, qty = n, maxUnit = lim, strict = true, t = now, st = ns.snipeSt, busy = busy, probe = kind }
     if not call(C_AuctionHouse.StartCommoditiesPurchase, h.id, n) then ns.quotePending = nil return false end
     local ps = SN.ps; ps.n = ps.n + 1; if busy then ps.busy = ps.busy + 1 end
-    if kind ~= "probe" then Log(("probe %s sent: %d units%s"):format(kind, n, busy and (" (" .. busy .. ")") or "")) end
+    SN.probeSentT = now
+    if kind ~= "probe" or c.probeDebug then Log(("probe %s sent: %d units%s"):format(kind, n, busy and (" (" .. busy .. ")") or "")) end
     return true
   end
   function SN.ProbeAnswer(q, unit, total)
@@ -9792,6 +9804,8 @@ do
     local ms = math.floor((GetTime() - q.t) * 1000 + 0.5)
     ps.ans = ps.ans + 1; ps.ms[#ps.ms + 1] = ms
     if q.busy then ps.bms[#ps.bms + 1] = ms else ps.fms[#ps.fms + 1] = ms end
+    SN.probeAnsT = GetTime()
+    if c.probeDebug then Log(("probe %s answer: %d units, total %s, unit %s, %d ms"):format(q.probe, q.qty, tostring(total), tostring(unit), ms)) end
     if not unit or not total then pcall(C_AuctionHouse.CancelCommoditiesPurchase) return end
     if q.probe == "qtest" then
       pr.qq = { itemID = q.itemID, qty = q.qty, unit = unit, total = total }
@@ -9805,7 +9819,9 @@ do
       pcall(SN.ProbeSum)
       return
     end
-    pcall(C_AuctionHouse.CancelCommoditiesPurchase)
+    -- 0.50.2: no cancel after a miss: the cancel costs an AH message (answered with error 10) and got the next probe
+    -- dropped; the next Start simply replaces the open quote
+    if c.probeCancel then pcall(C_AuctionHouse.CancelCommoditiesPurchase) end
     if q.probe == "req" then
       ps.reqMiss = ps.reqMiss + 1
       Log(("probe req MISS: %d at %d each (limit %d) in %d ms%s"):format(q.qty, unit, q.maxUnit, ms, q.busy and " busy" or ""))

@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.54.8"
+local VERSION = "0.54.9"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8969,6 +8969,21 @@ do
     local h = SN.Focus()
     if SN.Need(h) > 0 then return h end
   end
+  -- 0.54.9: why the buy path did or didn't fire, logged whenever a dump is seen (2 dumps on 14 Dec 11:53-11:54
+  -- sat on the list for 1-2 s and the addon never sent a price check)
+  function SN.WhyNoBuy()
+    local h = SN.Focus()
+    local l, lim = Look(h), SN.Limit(h)
+    local okD, d = pcall(FindDeal)
+    local pb, q, qp = ns.pendingBuy, ns.quote, ns.quotePending
+    local t = GetTime()
+    return ("why-buy: deal=%s need=%s keep=%d lim=%s cheapQ=%s listAge=%s afford=%s maxPer=%s ahOpen=%s pendingBuy=%s quote=%s priceCheck=%s pc=%s"):format(
+      okD and (d and "yes" or "no") or ("error " .. tostring(d)), tostring(SN.Need(h)), SN.Leave(h) and 1 or 0, tostring(lim),
+      l and tostring(l.q) or "nil", l and ("%.2f"):format(l.age) or "nil", lim and tostring(SN.Afford(lim)) or "nil",
+      tostring(SN.Cfg().maxPer), tostring(ns.ahOpen), pb and ("%d x%d %.1fs old"):format(pb.itemID or 0, pb.qty or 0, t - (pb.t or t)) or "-",
+      q and ("%d %.1fs old"):format(q.itemID or 0, t - (q.qT or t)) or "-", qp and ("%d %.1fs old"):format(qp.itemID or 0, t - (qp.t or t)) or "-",
+      ns.pc and tostring(ns.pc.tag or "?") or "-")
+  end
   function SN.Decide()
     local c = SN.Cfg()
     local head = SN.w and "" or ("Batch %d flasks, buy at %d%% under the %d-min median.\n"):format(c.batch, math.floor(c.disc * 100 + 0.5), math.floor(c.win / 60))
@@ -9735,6 +9750,8 @@ do
     if q > (ls.q or 0) then
       Log(("precise: dump seen %d units <= %d, %d ms after the bait %s (search sent %s ms after)"):format(q - (ls.q or 0), ls.p,
         math.floor((t - ls.t) * 1000 + 0.5), ls.k or "sale", st and tostring(math.floor((st - ls.t) * 1000 + 0.5)) or "?"))
+      do local okW, sW = pcall(SN.WhyNoBuy); Log(okW and sW or ("why-buy error: " .. tostring(sW))) end
+      SN.dumpFlag = 3   -- the next 3 wheel ticks log what the button decided
       PTLog({ k = "dump", id = id, p = ls.p, q = q - (ls.q or 0), after = math.floor((t - ls.t) * 1000 + 0.5), sent = st and math.floor((st - ls.t) * 1000 + 0.5) })
     end
     ls.q = math.max(ls.q or 0, q)
@@ -10175,6 +10192,10 @@ do
         local t = tostring(why):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
         P("wheel: nothing to do (" .. t .. ")"); Log("wheel idle: " .. t)
       end
+    end
+    if SN.dumpFlag and SN.dumpFlag > 0 then
+      SN.dumpFlag = SN.dumpFlag - 1
+      Log(("wheel after dump: %s, run=%s"):format(okD and d and tostring(d.label):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") or tostring(d), tostring(okD and d and d.run ~= nil)))
     end
     if not okD then idle("error: " .. tostring(d)) return end
     if not (d and d.label) then idle("no state") return end

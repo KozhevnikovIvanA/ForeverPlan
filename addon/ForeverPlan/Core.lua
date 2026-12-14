@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.54.1"
+local VERSION = "0.54.2"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8614,6 +8614,7 @@ do
     if not c.v0530 then c.v0530 = true; c.probe = false; c.every = 0.5; c.fast = 0.5; c.chat = true end
     if not c.v0540 then c.v0540 = true; c.baitQs = nil; c.baitQ = 1; c.gate = true; c.flowMin = 1.5; c.flowGood = 3; c.flowMeasure = 60 end
     if not c.v0541 then c.v0541 = true; c.flowMinU = 25; c.flowGoodU = 50 end
+    if not c.v0542 then c.v0542 = true; c.flowMin = 1.5; c.flowGood = 3 end
     return c
   end
   -- 0.53.0: Snipe events in the chat window, with a millisecond clock, so you can watch each race as it happens
@@ -9221,8 +9222,8 @@ do
       elseif a == "arms" then local t = {}; for x in b:gmatch("[^,]+") do local y = tonumber(x); if y then t[#t + 1] = y end end; if #t > 0 then c.arms = t end
       elseif a == "maxwait" and v then c.maxWait = v
       elseif a == "gate" then c.gate = b ~= "off"; P("snipe: market gate " .. (c.gate and "ON (bait only when the market is fast enough)" or "off (bait regardless)"))
-      elseif a == "flowmin" and v then c.flowMinU = v
-      elseif a == "flowgood" and v then c.flowGoodU = v
+      elseif a == "flowmin" and v then c.flowMin = v
+      elseif a == "flowgood" and v then c.flowGood = v
       elseif a == "measure" and v and v >= 10 then c.flowMeasure = math.floor(v)
       elseif a == "speed" then SN.FlowReport(v or 48) return
       elseif a == "qty" then
@@ -9653,32 +9654,41 @@ do
     if cov < 1 then return nil, nil, cov end
     return 60 * n / cov, 60 * u / cov, cov
   end
+  -- median units per post over the window: what a typical catch is worth (robust to one huge dump)
+  function SN.FlowMedian()
+    local F = SN.flow
+    if not F or #F.ev == 0 then return nil end
+    local t = {}
+    for _, x in ipairs(F.ev) do t[#t + 1] = math.floor(x.u / math.max(1, x.n) + 0.5) end
+    table.sort(t)
+    return t[math.floor((#t + 1) / 2)]
+  end
   -- may a bait go up? (c.gate off = always). Measure first (c.flowMeasure s of searching), then need c.flowMin posts/min.
   function SN.FlowOK()
     local c = SN.Cfg()
     if c.gate == false then return true end
     local ppm, upm, cov = SN.FlowRate()
     if cov < (c.flowMeasure or 60) then return false, ("measuring the market first: %d of %d s"):format(cov, c.flowMeasure or 60) end
-    -- 0.54.1: units matter more than posts (one 40-unit dump = forty 1-unit posts): gate on units/min at the front
-    if (upm or 0) < (c.flowMinU or 25) then return false, ("market slow: %.0f units/min posted at market price (need %d), not baiting"):format(upm or 0, c.flowMinU or 25) end
+    -- 0.54.2: the chance a bait catches someone is how OFTEN people post (one 1000-unit post is one chance, not many)
+    if (ppm or 0) < (c.flowMin or 1.5) then return false, ("market slow: %.1f posts/min at market price (need %.1f), not baiting"):format(ppm or 0, c.flowMin or 1.5) end
     return true
   end
   function SN.FlowText()
     local c = SN.Cfg()
     local ppm, upm, cov = SN.FlowRate()
     if not ppm or cov < (c.flowMeasure or 60) then return ("Market: measuring %d/%ds"):format(cov, c.flowMeasure or 60) end
-    local v = upm >= (c.flowGoodU or 50) and "|cff33ff33GOOD|r" or (upm >= (c.flowMinU or 25) and "|cffffff00OK|r" or "|cffff5555SLOW|r")
-    return ("Market: %.1f posts/min, %.0f u/min (%ds) %s%s"):format(ppm, upm, math.floor(cov), v, c.gate == false and " |cff888888gate off|r" or "")
+    local v = ppm >= (c.flowGood or 3) and "|cff33ff33GOOD|r" or (ppm >= (c.flowMin or 1.5) and "|cffffff00OK|r" or "|cffff5555SLOW|r")
+    return ("Market: %.1f posts/min, typical post %s u (%ds) %s%s"):format(ppm, tostring(SN.FlowMedian() or "-"), math.floor(cov), v, c.gate == false and " |cff888888gate off|r" or "")
   end
   -- cycles grouped by the posting speed when their bait went up: this is how the thresholds get checked
   function SN.FlowReport(hours)
     local L = DB.cycles or {}
     local from = time() - (hours or 48) * 3600
-    local B = { { 0, 25 }, { 25, 50 }, { 50, 100 }, { 100, 1e9 } }
+    local B = { { 0, 1.5 }, { 1.5, 3 }, { 3, 6 }, { 6, 1e9 } }
     local A = {}
     for _, r in ipairs(L) do
-      if r.at >= from and r.fupm and r.gap and r.gap <= 1 then
-        for i, b in ipairs(B) do if r.fupm >= b[1] and r.fupm < b[2] then
+      if r.at >= from and r.fpm and r.gap and r.gap <= 1 then
+        for i, b in ipairs(B) do if r.fpm >= b[1] and r.fpm < b[2] then
           local a = A[i] or { n = 0, dump = 0, dq = 0, bought = 0, bq = 0 }; A[i] = a
           a.n = a.n + 1; if (r.dumpQ or 0) > 0 then a.dump = a.dump + 1 end
           a.dq = a.dq + (r.dumpQ or 0); a.bought = a.bought + (r.bought or 0); a.bq = a.bq + (r.q or 1)
@@ -9688,7 +9698,7 @@ do
     P("bait cycles by market speed when the bait went up (gap-free cycles only):")
     for i, b in ipairs(B) do
       local a = A[i]
-      if a then P(("  %s units/min: %d cycles, dump in %d%%, %d units dumped, bought %d = %.2f per bait unit (break-even ~1)%s"):format(
+      if a then P(("  %s posts/min: %d cycles, dump in %d%%, %d units dumped, bought %d = %.2f per bait unit (break-even ~1)%s"):format(
         b[2] > 1e8 and (b[1] .. "+") or (b[1] .. "-" .. b[2]), a.n, math.floor(100 * a.dump / a.n + 0.5), a.dq, a.bought, a.bought / a.bq, a.n < 30 and " |cff888888(under 30 cycles)|r" or "")) end
     end
   end

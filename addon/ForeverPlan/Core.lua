@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.55.4"
+local VERSION = "0.55.5"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -28,7 +28,14 @@ end
 -- pcall wrapper that reports errors; returns ok, results...
 local function call(fn, ...)
   if type(fn) ~= "function" then P("|cffff5555API missing|r") return false end
+  -- 0.55.5: which kind of AH message this call sends (s search, p price check, c confirm, b post, x cancel), so the
+  -- throttle's QUEUED/DROPPED/SENT/RESPONSE events can be matched to it
+  local A = C_AuctionHouse
+  ns.sendKind = A and ((fn == A.SendSearchQuery and "s") or (fn == A.StartCommoditiesPurchase and "p")
+    or (fn == A.ConfirmCommoditiesPurchase and "c") or ((fn == A.PostCommodity or fn == A.ConfirmPostCommodity
+    or fn == A.PostItem or fn == A.ConfirmPostItem) and "b") or (fn == A.CancelAuction and "x")) or nil
   local r = { pcall(fn, ...) }
+  ns.sendKind = nil
   if not r[1] then P("|cffff5555error:|r " .. tostring(r[2])) end
   return unpack(r)
 end
@@ -908,6 +915,7 @@ local function SaveSample(id, kind, rows)
 end
 
 local function DoSearch(id)
+  if ns.SN and ns.SN.QueueBusy and ns.SN.QueueBusy() then return end   -- 0.55.5: would knock our queued message out
   local key = C_AuctionHouse.MakeItemKey(id)
   local po = (Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0
   ns.search = { itemID = id, pending = true, time = GetTime(), tp = (GetTimePreciseSec and GetTimePreciseSec()) or GetTime(), rows = {} }
@@ -4932,12 +4940,17 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
       if ns.search and ns.search.time and now - ns.search.time < 3 then ctx = ctx .. (" | search %d ms ago"):format(math.floor((now - ns.search.time) * 1000)) end
       -- 0.55.4: a search the AH answered with an error never gets results: forget it now so the next one goes on the
       -- next free slot (it used to block searching for 3 s, right after every failed buy, while dumps were still up)
-      if ns.search and ns.search.pending and ns.search.time and now - ns.search.time < 3 then ns.search.pending = nil; ctx = ctx .. ", search cleared" end
+      -- 0.55.5: which of our messages this error answers (queue model): only that one is affected
+      local la = S and S.lastAns
+      ns.errKind = (la and now - la.t < 0.5 and la.k) or "?"
+      ctx = ctx .. " | answer to " .. (({ s = "search", p = "price check", c = "confirm", b = "post", x = "cancel" })[ns.errKind] or "unknown")
+      if (ns.errKind == "s" or ns.errKind == "?") and ns.search and ns.search.pending and ns.search.time and now - ns.search.time < 3 then ns.search.pending = nil; ctx = ctx .. ", search cleared" end
       Log(ns.lastError .. ctx)
     end
+    local ek = ns.errKind or "?"
     -- 0.45.7: an AH error right after a Snipe Confirm = that purchase failed
     local pbE = ns.pendingBuy
-    if pbE and ns.snipeSt and pbE.st == ns.snipeSt and GetTime() - (pbE.t or 0) < 5 then
+    if (ek == "c" or ek == "?") and pbE and ns.snipeSt and pbE.st == ns.snipeSt and GetTime() - (pbE.t or 0) < 5 then
       ns.pendingBuy = nil
       Log(("FAILED buy %s x%s (%s)"):format(pbE.itemID or "?", pbE.qty or "?", ns.lastError))
       P("|cffff5555purchase failed|r: " .. ns.lastError .. ". Not counted; press to retry.")
@@ -4946,7 +4959,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
     end
     -- 0.45.4: a price check the AH refused ends now, not after a 5 s hang
     local qp0 = ns.quotePending
-    if qp0 and GetTime() - (qp0.t or 0) < 5 then
+    if (ek == "p" or ek == "?") and qp0 and GetTime() - (qp0.t or 0) < 5 then
       ns.quotePending = nil
       if ns.search then ns.search.stale = true end
       local sc = ns.searchCache and ns.searchCache[qp0.itemID]; if sc then sc.time = 0 end
@@ -9869,7 +9882,7 @@ do
   do
     local ef = CreateFrame("Frame")
     for _, ev in ipairs({ "AUCTION_HOUSE_AUCTION_CREATED", "OWNED_AUCTIONS_UPDATED", "AUCTION_HOUSE_SHOW_ERROR", "AUCTION_CANCELED",
-                          "PLAYER_MONEY", "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" }) do pcall(ef.RegisterEvent, ef, ev) end
+                          "PLAYER_MONEY" }) do pcall(ef.RegisterEvent, ef, ev) end
     ef:SetScript("OnEvent", function(_, e, a1)
       local cb = SN.cb
       -- 0.46.5: the created event carries the new auction's ID: no owned-list lookup needed
@@ -9884,31 +9897,6 @@ do
         Log(("snipe: bait %d @%d accepted by AH in %.1fs (%s)"):format(cb.id, cb.p, GetTime() - cb.t, e == "PLAYER_MONEY" and "deposit" or "created"))
         C_Timer.After(0.2, SN.QueryOwn)
         C_Timer.After(1.2, function() if SN.cb == cb and not cb.aid then SN.QueryOwn() end end)
-        return
-      end
-      if e == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
-        Log("snipe: AH dropped a message (throttle)" .. ((cb and cb.sent) and " during bait cancel" or ""))
-        if cb and cb.sent then cb.sent = nil end
-        -- 0.52.1: a price check sent in the last 2 s with no answer yet is the dropped message: forget it now, so the
-        -- next wheel tick asks again (it used to sit 2.5 s waiting for an answer that never comes)
-        local qpD = ns.quotePending
-        SN.dropT = GetTime()
-        if qpD and qpD.t and GetTime() - qpD.t < 2 then
-          ns.quotePending = nil
-          if qpD.probe == "req" and SN.pr then SN.pr.req = SN.pr.req or qpD.qty end
-          Log(("snipe: price check %s x%d was the dropped one (sent %d ms ago), cleared"):format(tostring(qpD.probe or "buy"), qpD.qty or 0, math.floor((GetTime() - qpD.t) * 1000)))
-          ns.Refresh()
-        end
-        -- 0.55.3: a Confirm sent in the last 1.5 s with no answer yet is the dropped one: confirm again on the next tick
-        local pbD = ns.pendingBuy
-        if not (qpD and qpD.t and GetTime() - qpD.t < 2) and pbD and pbD.t and GetTime() - pbD.t < 1.5 and not pbD.both and tracked[pbD.itemID] then
-          pbD.dropped = true
-          Log(("snipe: confirm %d x%d was the dropped one (sent %d ms ago): confirming again"):format(pbD.itemID, pbD.qty or 0, math.floor((GetTime() - pbD.t) * 1000)))
-          ns.Refresh()
-        end
-        if cb and not cb.ok and GetTime() - cb.t < 3 then
-          Log(("snipe: bait post %d @%d DROPPED by AH throttle"):format(cb.id, cb.p)); P("|cffff5555bait post dropped: AH busy, place it again|r"); SN.cb = nil; ns.Refresh()
-        end
         return
       end
       if e == "PLAYER_MONEY" then return end
@@ -9968,6 +9956,32 @@ do
     c.bait = c.bait or {}
     c.bait[h.id] = math.floor(b * (1 - d))
     SN.nextBait = { id = h.id, p = c.bait[h.id], d = d, b = b }
+  end
+  -- 0.55.5: a message the AH throttle dropped, with its kind from the queue model (the old guess blamed whatever
+  -- price check or confirm was pending, cleared it and sent it again, which knocked the next one out, 2-4x a deal)
+  function SN.OnDropped(k)
+    local cb = SN.cb
+    Log(("snipe: AH dropped a message (throttle): %s"):format(({ s = "search", p = "price check", c = "confirm", b = "post", x = "cancel" })[k] or "unknown")
+      .. ((cb and cb.sent) and " during bait cancel" or ""))
+    SN.dropT = GetTime()
+    if cb and cb.sent and (k == "x" or k == "?") then cb.sent = nil end
+    local qpD = ns.quotePending
+    if k == "p" and qpD and qpD.t and GetTime() - qpD.t < 2 then
+      ns.quotePending = nil
+      if qpD.probe == "req" and SN.pr then SN.pr.req = SN.pr.req or qpD.qty end
+      Log(("snipe: price check %s x%d dropped (sent %d ms ago), asking again"):format(tostring(qpD.probe or "buy"), qpD.qty or 0, math.floor((GetTime() - qpD.t) * 1000)))
+      ns.Refresh()
+    end
+    local pbD = ns.pendingBuy
+    if k == "c" and pbD and pbD.t and GetTime() - pbD.t < 1.5 and not pbD.both and tracked[pbD.itemID] then
+      pbD.dropped = true
+      Log(("snipe: confirm %d x%d dropped (sent %d ms ago): confirming again"):format(pbD.itemID, pbD.qty or 0, math.floor((GetTime() - pbD.t) * 1000)))
+      ns.Refresh()
+    end
+    if k == "s" and ns.search and ns.search.pending then ns.search.pending = nil end
+    if k == "b" and cb and not cb.ok and GetTime() - cb.t < 3 then
+      Log(("snipe: bait post %d @%d DROPPED by AH throttle"):format(cb.id, cb.p)); P("|cffff5555bait post dropped: AH busy, place it again|r"); SN.cb = nil; ns.Refresh()
+    end
   end
   function SN.BaitState()
     local h, c = SN.Focus(), SN.Cfg()
@@ -10397,8 +10411,34 @@ do
       L[#L + 1] = math.floor(tp * 1000 + 0.5) / 1000
       if #L > 33000 then local K = {}; for i = #L - 29999, #L do K[#K + 1] = L[i] end; DB.ticks = K end
     end
+    -- 0.55.5 AH queue model. The client queue holds ONE message: queuing a new one drops the waiting one (14 Dec:
+    -- our own searches knocked out our queued price checks). SN.aq = kinds waiting, SN.af = sent, not answered.
+    function SN.AQ(e)
+      local aq, af = SN.aq, SN.af
+      if not aq or not ns.ahOpen then aq = {}; af = {}; SN.aq, SN.af = aq, af end
+      local now = GetTime()
+      if e == "AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED" then aq[#aq + 1] = ns.sendKind or "?"; SN.aqT = now
+      elseif e == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
+        local k = (#aq > 0 and table.remove(aq, 1)) or ns.sendKind or "?"
+        SN.lastDrop = { k = k, t = now }
+        local okD, eD = pcall(SN.OnDropped, k); if not okD then Log("snipe drop handler: " .. tostring(eD)) end
+      elseif e == "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT" then
+        local k
+        if ns.sendKind and #aq == 0 then k = ns.sendKind else k = (#aq > 0 and table.remove(aq, 1)) or "?" end
+        af[#af + 1] = k
+      elseif e == "AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED" then
+        SN.lastAns = { k = (#af > 0 and table.remove(af, 1)) or "?", t = now }
+      elseif e == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
+        for i = #af, 1, -1 do af[i] = nil end
+      end
+      while #aq > 4 do table.remove(aq, 1) end
+      while #af > 4 do table.remove(af, 1) end
+    end
+    -- (a queue entry older than 2 s is a missed event, not a waiting message: never block searching on it)
+    function SN.QueueBusy() return SN.aq ~= nil and #SN.aq > 0 and GetTime() - (SN.aqT or 0) < 2 end
     tf:SetScript("OnEvent", function(_, e)
       pcall(SN.TR, codes[e] or e)
+      pcall(SN.AQ, e)
       if e == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" and SN.Step then C_Timer.After(0, function() pcall(SN.Step) end) end
     end)
   end)()

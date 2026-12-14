@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.55.3"
+local VERSION = "0.55.4"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -4930,6 +4930,9 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
       local ctx = ""
       if S and S.probeSentT and now - S.probeSentT < 10 then ctx = (" | probe sent %d ms ago, pending %s, last answer %s"):format(math.floor((now - S.probeSentT) * 1000), tostring(ns.quotePending and ns.quotePending.probe), S.probeAnsT and (math.floor((now - S.probeAnsT) * 1000) .. " ms ago") or "none") end
       if ns.search and ns.search.time and now - ns.search.time < 3 then ctx = ctx .. (" | search %d ms ago"):format(math.floor((now - ns.search.time) * 1000)) end
+      -- 0.55.4: a search the AH answered with an error never gets results: forget it now so the next one goes on the
+      -- next free slot (it used to block searching for 3 s, right after every failed buy, while dumps were still up)
+      if ns.search and ns.search.pending and ns.search.time and now - ns.search.time < 3 then ns.search.pending = nil; ctx = ctx .. ", search cleared" end
       Log(ns.lastError .. ctx)
     end
     -- 0.45.7: an AH error right after a Snipe Confirm = that purchase failed
@@ -8983,6 +8986,13 @@ do
       if l and lim and l.age <= fresh and l.q - keep > 0 then
         local n = math.min(l.q - keep, need, SN.Afford(lim))
         if (c.maxPer or 0) > 0 then n = math.min(n, c.maxPer) end
+        -- 0.55.4 split test: on a big dump (>= c.splitMin, default 15) the first ask of each bait cycle is the whole lot
+        -- ("full") or half of it ("half"), at random per cycle; later asks take what is left
+        local cy = SN.cyc
+        if cy and c.splitTest ~= false and not cy.splitUsed and n >= (c.splitMin or 15) then
+          if cy.split == nil then cy.split = (math.random() < 0.5) and "half" or "full" end
+          if cy.split == "half" then n = math.ceil(n / 2) end
+        end
         if n < 1 then pcall(SN.Why, "n<1", h, need, l, lim, "keep=" .. keep .. " maxPer=" .. tostring(c.maxPer)) return end
         pcall(SN.Why, "DEAL", h, need, l, lim, "n=" .. n)
         return h, n, lim
@@ -9084,6 +9094,11 @@ do
                  if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then busy = (busy and busy .. ", " or "") .. "AH busy" end
                  ns.quotePending = { itemID = h.id, qty = n, maxUnit = lim, strict = true, t = GetTime(), st = ns.snipeSt, busy = busy, both = both }
                  if not call(C_AuctionHouse.StartCommoditiesPurchase, h.id, n) then ns.quotePending = nil return end
+                 local cyS = SN.cyc
+                 if cyS and cyS.split and not cyS.splitUsed then
+                   cyS.splitUsed = true; cyS.splitAsk = n; cyS.splitOf = l and (l.q - (SN.Leave(h) and 1 or 0)) or nil
+                   Log(("split test: %s, asking %d of %s cheap"):format(cyS.split, n, tostring(cyS.splitOf)))
+                 end
                  pcall(SN.TR, "p")
                  Log(("timing: price check sent %d x%d, list %d ms old%s%s"):format(h.id, n, math.floor((l and l.age or 0) * 1000 + 0.5),
                    busy and (" (" .. busy .. ")") or "", both and (", START+CONFIRM (worst case %d <= %d)"):format(wc, cap)
@@ -9126,7 +9141,10 @@ do
     if SN.Probing() then return end
     lastAuto = 0
     SN.huntT = nil
-    C_Timer.After(0.05, function() if ns.ahOpen and not ns.quotePending and not ns.pendingBuy then pcall(DoSearch, id) end end)
+    C_Timer.After(0.05, function()
+      if ns.search and ns.search.pending and GetTime() - (ns.search.time or 0) < 1 then return end   -- 0.55.4: Step already searched
+      if ns.ahOpen and not ns.quotePending and not ns.pendingBuy then pcall(DoSearch, id) end
+    end)
   end
   -- 0.53.3: the snipe step is a function: the 0.1 s ticker runs it, and so do a fresh search result and the AH's
   -- "ready" event, so the next search goes out the moment it is allowed instead of up to 0.1 s later
@@ -9620,12 +9638,13 @@ do
                   dur = math.floor((GetTime() - cy.tG) * 10 + 0.5) / 10, buys = cy.buys or 0,
                   gap = cy.gap and math.floor(cy.gap * 100 + 0.5) / 100, q = cy.q,
                   fpm = cy.fpm and math.floor(cy.fpm * 10 + 0.5) / 10, fupm = cy.fupm and math.floor(cy.fupm + 0.5),
-                  p = cy.p, base = cy.base, disc = cy.disc and math.floor(cy.disc * 1000 + 0.5) / 1000 }
+                  p = cy.p, base = cy.base, disc = cy.disc and math.floor(cy.disc * 1000 + 0.5) / 1000,
+                  split = cy.split, splitAsk = cy.splitAsk, splitOf = cy.splitOf }
     DB.cycles = DB.cycles or {}
     table.insert(DB.cycles, rec)
     while #DB.cycles > 3000 do table.remove(DB.cycles, 1) end
     Log(("cycle #%d bait x%d @%s (%s under %s) arm %ss (max tick gap %.2fs): dur %.1fs, bait sold %s, dump %d units (first +%s ms), bought %d in %d buys, lost %d, market %s posts/min"):format(cy.n, cy.q or 1, tostring(cy.p), cy.base and cy.p and ("%.1f%%"):format(100 * (1 - cy.p / cy.base)) or "?", tostring(cy.base), tostring(cy.arm), cy.gap or 0, rec.dur,
-      rec.sold and (rec.sold .. " ms") or "no", rec.dumpQ, tostring(rec.dumpAt), rec.bought, rec.buys, rec.lost, tostring(rec.fpm or "?")))
+      rec.sold and (rec.sold .. " ms") or "no", rec.dumpQ, tostring(rec.dumpAt), rec.bought, rec.buys, rec.lost, tostring(rec.fpm or "?")) .. (cy.split and (", split %s %s/%s"):format(cy.split, tostring(cy.splitAsk), tostring(cy.splitOf)) or ""))
   end
   function SN.CycStart(id, p)
     SN.CycEnd()

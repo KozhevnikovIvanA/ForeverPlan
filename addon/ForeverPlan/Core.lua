@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.54.9"
+local VERSION = "0.55.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -9175,6 +9175,20 @@ do
     local c = SN.Cfg()
     local verb, rest = (arg or ""):lower():match("^(%S*)%s*(.-)%s*$")
     if verb == "" then ns.ShowWin("snipe", true) return end
+    -- 0.55.0: /fp snipe why [price in g]: why the Buy button is or isn't offered on the current list; with a price,
+    -- pretend the limit is that price (e.g. the current cheapest) to test the buy path without waiting for a dump
+    if verb == "why" then
+      local g = tonumber(rest)
+      local real = SN.Limit
+      if g and g > 0 then SN.Limit = function() return math.floor(g * 10000 + 0.5) end end
+      local okW, sW = pcall(SN.WhyNoBuy)
+      local okD, d = pcall(SN.Decide)
+      SN.Limit = real
+      local line = (okW and sW or ("why-buy error: " .. tostring(sW))) .. (g and (" [limit forced to %.4fg]"):format(g) or "")
+      local lab = okD and d and tostring(d.label):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") or ("decide error: " .. tostring(d))
+      P(line); P("button would show: " .. lab); Log(line); Log("why: button would show: " .. lab)
+      return
+    end
     local n = tonumber(rest)
     if verb == "batch" and n and n > 0 then c.batch = math.floor(n); c.target = {}
     elseif verb == "disc" and n and n >= 0 and n < 50 then c.disc = n / 100

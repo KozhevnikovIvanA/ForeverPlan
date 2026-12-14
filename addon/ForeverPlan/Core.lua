@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.55.1"
+local VERSION = "0.55.2"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8617,6 +8617,8 @@ do
     if not c.v0542 then c.v0542 = true; c.flowMin = 1.5; c.flowGood = 3 end
     -- 0.54.4: at ~1.5 posts/min, 60 s holds ~1-2 posts (pure luck); 180 s holds ~5, enough to tell slow from busy
     if not c.v0544 then c.v0544 = true; c.flowMeasure = 180 end
+    -- 0.55.2: bait at 20% (+-3%) under the usual price, a fresh random price for every bait (0.51 was ~27% under)
+    if not c.v0552 then c.v0552 = true; c.baitDisc = 0.20; c.baitVar = 0.03 end
     return c
   end
   -- 0.53.0: Snipe events in the chat window, with a millisecond clock, so you can watch each race as it happens
@@ -8759,7 +8761,14 @@ do
   function SN.Limit(h)
     local b = SN.Baseline(h.id)
     if not b then return nil end
-    return math.min(SN.Cap(h), math.floor(b * (1 - SN.Cfg().disc)))
+    local c = SN.Cfg()
+    local lim = math.min(SN.Cap(h), math.floor(b * (1 - c.disc)))
+    -- 0.55.2: with auto bait prices, buy what sellers dump at or under our bait (current or last posted), never above 90%
+    if c.baitDisc and c.cycle then
+      local bp = math.max((c.bait and c.bait[h.id]) or 0, (SN.lastBaitP and SN.lastBaitP[h.id]) or 0)
+      lim = math.max(lim, math.min(bp, math.floor(b * 0.9)))
+    end
+    return lim
   end
   -- how many to hold in total: set per herb in the window, else per-flask amount x batch
   -- herbs per flask from your learned Flask of Distilled Wisdom recipe (follows Blizzard's recipe changes)
@@ -9275,6 +9284,14 @@ do
       elseif a == "flowgood" and v then c.flowGood = v
       elseif a == "measure" and v and v >= 10 then c.flowMeasure = math.floor(v)
       elseif a == "speed" then SN.FlowReport(v or 48) return
+      elseif a == "baitdisc" then
+        if b == "off" then c.baitDisc = nil; P("snipe bait price: fixed (type it in the box)")
+        else
+          local d, vv = b:match("^([%d%.]+)[/,]?([%d%.]*)$")
+          d, vv = tonumber(d), tonumber(vv)
+          if d and d > 0 and d < 50 then c.baitDisc = d / 100; if vv then c.baitVar = vv / 100 end; SN.nextBait = nil end
+          P(("snipe bait price: %.0f%% +- %.0f%% under the usual price, new price each bait"):format(100 * (c.baitDisc or 0), 100 * (c.baitVar or 0)))
+        end
       elseif a == "qty" then
         local t = {}; for x in b:gmatch("[^,]+") do local y = tonumber(x); if y and y >= 1 then t[#t + 1] = math.floor(y) end end
         if #t == 1 then c.baitQ = t[1]; c.baitQs = nil elseif #t > 1 then c.baitQs = t; c.baitQ = nil end
@@ -9581,11 +9598,12 @@ do
                   dumpAt = cy.dumpAt and math.floor(cy.dumpAt * 1000 + 0.5), bought = cy.bought or 0, lost = cy.lost or 0,
                   dur = math.floor((GetTime() - cy.tG) * 10 + 0.5) / 10, buys = cy.buys or 0,
                   gap = cy.gap and math.floor(cy.gap * 100 + 0.5) / 100, q = cy.q,
-                  fpm = cy.fpm and math.floor(cy.fpm * 10 + 0.5) / 10, fupm = cy.fupm and math.floor(cy.fupm + 0.5) }
+                  fpm = cy.fpm and math.floor(cy.fpm * 10 + 0.5) / 10, fupm = cy.fupm and math.floor(cy.fupm + 0.5),
+                  p = cy.p, base = cy.base, disc = cy.disc and math.floor(cy.disc * 1000 + 0.5) / 1000 }
     DB.cycles = DB.cycles or {}
     table.insert(DB.cycles, rec)
     while #DB.cycles > 3000 do table.remove(DB.cycles, 1) end
-    Log(("cycle #%d bait x%d arm %ss (max tick gap %.2fs): dur %.1fs, bait sold %s, dump %d units (first +%s ms), bought %d in %d buys, lost %d, market %s posts/min"):format(cy.n, cy.q or 1, tostring(cy.arm), cy.gap or 0, rec.dur,
+    Log(("cycle #%d bait x%d @%s (%s under %s) arm %ss (max tick gap %.2fs): dur %.1fs, bait sold %s, dump %d units (first +%s ms), bought %d in %d buys, lost %d, market %s posts/min"):format(cy.n, cy.q or 1, tostring(cy.p), cy.base and cy.p and ("%.1f%%"):format(100 * (1 - cy.p / cy.base)) or "?", tostring(cy.base), tostring(cy.arm), cy.gap or 0, rec.dur,
       rec.sold and (rec.sold .. " ms") or "no", rec.dumpQ, tostring(rec.dumpAt), rec.bought, rec.buys, rec.lost, tostring(rec.fpm or "?")))
   end
   function SN.CycStart(id, p)
@@ -9595,7 +9613,11 @@ do
     local arms = (c.experiment and c.arms) or { c.baitWait or 10 }
     SN.cycN = (SN.cycN or 0) + 1
     local ppm, upm = SN.FlowRate()
-    SN.cyc = { n = SN.cycN, arm = arms[math.random(#arms)], tG = GetTime(), id = id, p = p, prevQ = nil, q = SN.lastBaitQ or 1, fpm = ppm, fupm = upm }
+    local nb = SN.nextBait
+    SN.cyc = { n = SN.cycN, arm = arms[math.random(#arms)], tG = GetTime(), id = id, p = p, prevQ = nil, q = SN.lastBaitQ or 1, fpm = ppm, fupm = upm,
+               disc = nb and nb.p == p and nb.d or nil, base = nb and nb.p == p and nb.b or SN.Baseline(id) }
+    SN.lastBaitP = SN.lastBaitP or {}; SN.lastBaitP[id] = p
+    SN.nextBait = nil   -- 0.55.2: next bait gets a fresh price
   end
   -- seconds until the next bait may go up (nil = now). Quiet point = when the bait sold or the last deal vanished,
   -- whichever is later; a bait nobody buys is replaced after c.maxWait s. Never closer than c.minGap s.
@@ -9887,8 +9909,22 @@ do
       P(("|cffff9900bait %s was bought before your cancel (%.1fs)|r"):format(money(lc.p), lc.up or 0))
     end
   end
+  -- 0.55.2: bait price from the usual price: baseline x (1 - baitDisc +- baitVar), rolled once per bait
+  function SN.AutoBait(h)
+    local c = SN.Cfg()
+    if not c.baitDisc then return end
+    local nb = SN.nextBait
+    if nb and nb.id == h.id then return end
+    local b = SN.Baseline(h.id)
+    if not b then return end
+    local d = c.baitDisc + (math.random() * 2 - 1) * (c.baitVar or 0)
+    c.bait = c.bait or {}
+    c.bait[h.id] = math.floor(b * (1 - d))
+    SN.nextBait = { id = h.id, p = c.bait[h.id], d = d, b = b }
+  end
   function SN.BaitState()
     local h, c = SN.Focus(), SN.Cfg()
+    pcall(SN.AutoBait, h)
     local p = c.bait and c.bait[h.id]
     if not ns.ahOpen then return nil, "open the AH" end
     if ns.postConfirm then return "confirm" end
@@ -9898,7 +9934,11 @@ do
       return cb.aid and "cancel" or (cb.ok and "finding" or "posting"), nil, cb.p
     end
     if not p then return nil, "type a price" end
-    if p >= SN.Cap(h) then return nil, ("must be under ceiling %s"):format(G(SN.Cap(h))) end
+    if c.baitDisc then
+      local b = SN.Baseline(h.id)
+      if not b then return nil, "learning the usual price" end
+      if p >= b * 0.9 then return nil, ("must be under 90%% of the usual %s"):format(G(b)) end
+    elseif p >= SN.Cap(h) then return nil, ("must be under ceiling %s"):format(G(SN.Cap(h))) end
     if ItemCount(h.id) < 1 then return nil, "no " .. ItemName(h.id) .. " in bags" end
     return "post", nil, p
   end

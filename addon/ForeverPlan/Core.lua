@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.54.7"
+local VERSION = "0.54.8"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -9643,33 +9643,26 @@ do
       T[#T + 1] = ("%.3f %d %s"):format(GetTimePreciseSec and GetTimePreciseSec() or now, time(), table.concat(parts, " "))
       if #T > 12000 then local K = {}; for i = #T - 9999, #T do K[#K + 1] = T[i] end; DB.flowTape = K end
     end
-    -- take back rises that fell back to the old number
-    F.nS = (F.nS or 0) + 1
-    for i = #F.pend, 1, -1 do
-      local e = F.pend[i]
-      if cur[e.p] == e.q0 and e.ev then e.ev.n = e.ev.n - 1; e.ev.u = e.ev.u - e.d; table.remove(F.pend, i)
-      elseif F.nS - e.s >= 3 then table.remove(F.pend, i) end
-    end
-    local dt = F.t and (now - F.t)
-    if F.prev and dt and dt <= 3 and front then
-      local band = math.max(front, F.front or front) * 1.01
-      local ev = { t = now, n = 0, u = 0, p = front }
-      for p, q in pairs(cur) do
-        if p <= band then
-          local was = F.prev[p]
-          if not was then ev.n = ev.n + 1; ev.u = ev.u + q
-          elseif q > was then
-            ev.n = ev.n + 1; ev.u = ev.u + (q - was)
-            F.pend[#F.pend + 1] = { p = p, q0 = was, d = q - was, s = F.nS, ev = ev }
-          end
-        end
-      end
-      F.cov[#F.cov + 1] = { t = now, dt = dt }
-      if ev.n > 0 then F.ev[#F.ev + 1] = ev end
-      while F.cov[1] and now - F.cov[1].t > 300 do table.remove(F.cov, 1) end
-      while F.ev[1] and now - F.ev[1].t > 300 do table.remove(F.ev, 1) end
-    end
     F.prev, F.t, F.front = cur, now, front
+  end
+  -- 0.54.8: exact lots from the market meter (MT.Record): a new lot at or near the cheapest price (<= cheapest x1.02)
+  -- is a post a bait could have caught. Coverage = time between meter looks <= 3 s.
+  function SN.FlowLots(id, L, gap, cur)
+    local h = SN.Focus()
+    if not h or id ~= h.id then return end
+    local F = SN.flow
+    if not F or F.id ~= id then F = { id = id, ev = {}, cov = {} }; SN.flow = F end
+    local now = GetTime()
+    if not gap or gap > 3 then return end
+    local cheap
+    for p, c in pairs(cur) do if (c.q or 0) > 0 and (not cheap or p < cheap) then cheap = p end end
+    for _, l in ipairs(L) do if not cheap or l.p < cheap then cheap = l.p end end
+    local ev = { t = now, n = 0, u = 0 }
+    for _, l in ipairs(L) do if cheap and l.p <= cheap * 1.02 then ev.n = ev.n + 1; ev.u = ev.u + l.q end end
+    F.cov[#F.cov + 1] = { t = now, dt = gap }
+    if ev.n > 0 then F.ev[#F.ev + 1] = ev end
+    while F.cov[1] and now - F.cov[1].t > 300 do table.remove(F.cov, 1) end
+    while F.ev[1] and now - F.ev[1].t > 300 do table.remove(F.ev, 1) end
   end
   -- posts/min and units/min over the last 5 min of searching, and how many seconds that covers
   function SN.FlowRate()
@@ -11365,7 +11358,12 @@ do
     c.ev = c.ev or {}
     return c
   end
-  local function Watched(id) for _, x in ipairs(MT.Cfg().ids) do if x == id then return true end end end
+  local function Watched(id)
+    for _, x in ipairs(MT.Cfg().ids) do if x == id then return true end end
+    -- 0.54.8: the herb open in the Snipe window is always metered (its gauge needs the lots)
+    local okF, h = pcall(function() return ns.SN and ns.SN.w and ns.SN.w.f:IsShown() and ns.SN.Focus() end)
+    return okF and h and h.id == id or false
+  end
   local function G(c) return ("%.2fg"):format((c or 0) / 10000) end
   function MT.Record(id, rows)
     if not DB or ns.ahNeutral or not Watched(id) or #rows == 0 then return end
@@ -11428,6 +11426,8 @@ do
     match(C, false); match(S, true)
     local L2 = {}; for _, l in ipairs(L) do if not l.used then L2[#L2 + 1] = l end end
     L = L2
+    -- 0.54.8: the snipe market gauge uses these exact new lots (relists already taken out)
+    if ns.SN and ns.SN.FlowLots then pcall(ns.SN.FlowLots, id, L, gap, cur) end
     if #S + #L + #C + #R == 0 then return end
     local function enc(t, f) local o = {} for _, x in ipairs(t) do o[#o + 1] = f(x) end return table.concat(o, ",") end
     local pq = function(x) return x.p .. ":" .. x.q end

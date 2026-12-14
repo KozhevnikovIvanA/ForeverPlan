@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.53.4"
+local VERSION = "0.54.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -935,7 +935,7 @@ local function OnCommodityResults(id)
     if r and ns.RawRow then pcall(ns.RawRow, id, i, r) end
     if r then rows[#rows + 1] = { qty = r.quantity, unit = r.unitPrice, mine = r.containsOwnerItem or false,
                                   own = r.numOwnerItems or ((r.containsOwnerItem and r.quantity) or 0),
-                                  owners = r.owners, nOwn = r.totalNumberOfOwners, aid = r.auctionID } end
+                                  owners = r.owners, nOwn = r.totalNumberOfOwners, aid = r.auctionID, tl = r.timeLeftSeconds } end
   end
   table.sort(rows, function(a, b) return a.unit < b.unit end)
   if ns.RawSearch then pcall(ns.RawSearch, id, n) end
@@ -8612,6 +8612,7 @@ do
     c.target = c.target or {}; c.leave = c.leave or {}
     -- 0.53.0: back to searching every 0.5 s (probes off), and Snipe events shown in chat
     if not c.v0530 then c.v0530 = true; c.probe = false; c.every = 0.5; c.fast = 0.5; c.chat = true end
+    if not c.v0540 then c.v0540 = true; c.baitQs = nil; c.baitQ = 1; c.gate = true; c.flowMin = 1.5; c.flowGood = 3; c.flowMeasure = 60 end
     return c
   end
   -- 0.53.0: Snipe events in the chat window, with a millisecond clock, so you can watch each race as it happens
@@ -9218,6 +9219,11 @@ do
       elseif a == "experiment" then c.experiment = b == "on"
       elseif a == "arms" then local t = {}; for x in b:gmatch("[^,]+") do local y = tonumber(x); if y then t[#t + 1] = y end end; if #t > 0 then c.arms = t end
       elseif a == "maxwait" and v then c.maxWait = v
+      elseif a == "gate" then c.gate = b ~= "off"; P("snipe: market gate " .. (c.gate and "ON (bait only when the market is fast enough)" or "off (bait regardless)"))
+      elseif a == "flowmin" and v then c.flowMin = v
+      elseif a == "flowgood" and v then c.flowGood = v
+      elseif a == "measure" and v and v >= 10 then c.flowMeasure = math.floor(v)
+      elseif a == "speed" then SN.FlowReport(v or 48) return
       elseif a == "qty" then
         local t = {}; for x in b:gmatch("[^,]+") do local y = tonumber(x); if y and y >= 1 then t[#t + 1] = math.floor(y) end end
         if #t == 1 then c.baitQ = t[1]; c.baitQs = nil elseif #t > 1 then c.baitQs = t; c.baitQ = nil end
@@ -9523,12 +9529,13 @@ do
     local rec = { at = time(), arm = cy.arm, sold = cy.soldAt and math.floor(cy.soldAt * 1000 + 0.5), dumpQ = cy.dumpQ or 0,
                   dumpAt = cy.dumpAt and math.floor(cy.dumpAt * 1000 + 0.5), bought = cy.bought or 0, lost = cy.lost or 0,
                   dur = math.floor((GetTime() - cy.tG) * 10 + 0.5) / 10, buys = cy.buys or 0,
-                  gap = cy.gap and math.floor(cy.gap * 100 + 0.5) / 100, q = cy.q }
+                  gap = cy.gap and math.floor(cy.gap * 100 + 0.5) / 100, q = cy.q,
+                  fpm = cy.fpm and math.floor(cy.fpm * 10 + 0.5) / 10, fupm = cy.fupm and math.floor(cy.fupm + 0.5) }
     DB.cycles = DB.cycles or {}
     table.insert(DB.cycles, rec)
     while #DB.cycles > 3000 do table.remove(DB.cycles, 1) end
-    Log(("cycle #%d bait x%d arm %ss (max tick gap %.2fs): dur %.1fs, bait sold %s, dump %d units (first +%s ms), bought %d in %d buys, lost %d"):format(cy.n, cy.q or 1, tostring(cy.arm), cy.gap or 0, rec.dur,
-      rec.sold and (rec.sold .. " ms") or "no", rec.dumpQ, tostring(rec.dumpAt), rec.bought, rec.buys, rec.lost))
+    Log(("cycle #%d bait x%d arm %ss (max tick gap %.2fs): dur %.1fs, bait sold %s, dump %d units (first +%s ms), bought %d in %d buys, lost %d, market %s posts/min"):format(cy.n, cy.q or 1, tostring(cy.arm), cy.gap or 0, rec.dur,
+      rec.sold and (rec.sold .. " ms") or "no", rec.dumpQ, tostring(rec.dumpAt), rec.bought, rec.buys, rec.lost, tostring(rec.fpm or "?")))
   end
   function SN.CycStart(id, p)
     SN.CycEnd()
@@ -9536,7 +9543,8 @@ do
     -- 0.49.4: fixed 10 s wait after the last deal/sale (the experiment arms only apply with c.experiment = true)
     local arms = (c.experiment and c.arms) or { c.baitWait or 10 }
     SN.cycN = (SN.cycN or 0) + 1
-    SN.cyc = { n = SN.cycN, arm = arms[math.random(#arms)], tG = GetTime(), id = id, p = p, prevQ = nil, q = SN.lastBaitQ or 1 }
+    local ppm, upm = SN.FlowRate()
+    SN.cyc = { n = SN.cycN, arm = arms[math.random(#arms)], tG = GetTime(), id = id, p = p, prevQ = nil, q = SN.lastBaitQ or 1, fpm = ppm, fupm = upm }
   end
   -- seconds until the next bait may go up (nil = now). Quiet point = when the bait sold or the last deal vanished,
   -- whichever is later; a bait nobody buys is replaced after c.maxWait s. Never closer than c.minGap s.
@@ -9594,7 +9602,96 @@ do
     end
     cy.prevQ = q
   end
+  -- 0.54.0 market speed: how often other sellers post at the front of the list (the cheapest price, which is what a
+  -- gatherer's price box is prefilled with, so these are exactly the people a bait pulls in). From each pair of
+  -- searches <= 3 s apart: a new cheapest price level, or more units at an existing one, is a post. A level that is
+  -- new to us only counts if its newest auction is fresh (time left within 60 s of a full 8/24/48 h listing).
+  function SN.AgeOf(tl)   -- not a local: the main chunk is at Lua's 200-locals limit
+    if not tl then return nil end
+    for _, d in ipairs({ 28800, 86400, 172800 }) do if tl <= d then return d - tl end end
+  end
+  function SN.FlowWatch(id, rows)
+    local h = SN.Focus()
+    if not h or id ~= h.id then return end
+    local F = SN.flow
+    if not F or F.id ~= id then F = { id = id, ev = {}, cov = {} }; SN.flow = F end
+    local now = GetTime()
+    local front
+    for _, r in ipairs(rows) do if (r.qty or 0) - (r.own or 0) > 0 then front = r.unit break end end
+    local cur = {}
+    for _, r in ipairs(rows) do
+      local o = (r.qty or 0) - (r.own or 0)
+      if o > 0 then cur[r.unit] = { q = o, aid = r.aid, tl = r.tl } end
+    end
+    local dt = F.t and (now - F.t)
+    if F.prev and dt and dt <= 3 and front then
+      local band = math.max(front, F.front or front) * 1.01
+      local n, u = 0, 0
+      for p, x in pairs(cur) do
+        if p <= band then
+          local was = F.prev[p]
+          if not was then
+            local age = SN.AgeOf(x.tl)
+            if age and age <= 60 then n = n + 1; u = u + x.q end
+          elseif x.q > was.q then n = n + 1; u = u + (x.q - was.q) end
+        end
+      end
+      F.cov[#F.cov + 1] = { t = now, dt = dt }
+      if n > 0 then F.ev[#F.ev + 1] = { t = now, n = n, u = u, p = front } end
+      while F.cov[1] and now - F.cov[1].t > 300 do table.remove(F.cov, 1) end
+      while F.ev[1] and now - F.ev[1].t > 300 do table.remove(F.ev, 1) end
+    end
+    F.prev, F.t, F.front = cur, now, front
+  end
+  -- posts/min and units/min over the last 5 min of searching, and how many seconds that covers
+  function SN.FlowRate()
+    local F = SN.flow
+    if not F then return nil, nil, 0 end
+    local cov = 0; for _, x in ipairs(F.cov) do cov = cov + x.dt end
+    local n, u = 0, 0; for _, x in ipairs(F.ev) do n = n + x.n; u = u + x.u end
+    if cov < 1 then return nil, nil, cov end
+    return 60 * n / cov, 60 * u / cov, cov
+  end
+  -- may a bait go up? (c.gate off = always). Measure first (c.flowMeasure s of searching), then need c.flowMin posts/min.
+  function SN.FlowOK()
+    local c = SN.Cfg()
+    if c.gate == false then return true end
+    local ppm, upm, cov = SN.FlowRate()
+    if cov < (c.flowMeasure or 60) then return false, ("measuring the market first: %d of %d s"):format(cov, c.flowMeasure or 60) end
+    if (ppm or 0) < (c.flowMin or 1.5) then return false, ("market slow: %.1f posts/min at the front (need %.1f), not baiting"):format(ppm or 0, c.flowMin or 1.5) end
+    return true
+  end
+  function SN.FlowText()
+    local c = SN.Cfg()
+    local ppm, upm, cov = SN.FlowRate()
+    if not ppm or cov < (c.flowMeasure or 60) then return ("Market: measuring %d/%ds"):format(cov, c.flowMeasure or 60) end
+    local v = ppm >= (c.flowGood or 3) and "|cff33ff33GOOD|r" or (ppm >= (c.flowMin or 1.5) and "|cffffff00OK|r" or "|cffff5555SLOW|r")
+    return ("Market: %.1f posts/min, %.0f u/min (%ds) %s%s"):format(ppm, upm, math.floor(cov), v, c.gate == false and " |cff888888gate off|r" or "")
+  end
+  -- cycles grouped by the posting speed when their bait went up: this is how the thresholds get checked
+  function SN.FlowReport(hours)
+    local L = DB.cycles or {}
+    local from = time() - (hours or 48) * 3600
+    local B = { { 0, 1.5 }, { 1.5, 3 }, { 3, 6 }, { 6, 1e9 } }
+    local A = {}
+    for _, r in ipairs(L) do
+      if r.at >= from and r.fpm and r.gap and r.gap <= 1 then
+        for i, b in ipairs(B) do if r.fpm >= b[1] and r.fpm < b[2] then
+          local a = A[i] or { n = 0, dump = 0, dq = 0, bought = 0, bq = 0 }; A[i] = a
+          a.n = a.n + 1; if (r.dumpQ or 0) > 0 then a.dump = a.dump + 1 end
+          a.dq = a.dq + (r.dumpQ or 0); a.bought = a.bought + (r.bought or 0); a.bq = a.bq + (r.q or 1)
+        end end
+      end
+    end
+    P("bait cycles by market speed when the bait went up (gap-free cycles only):")
+    for i, b in ipairs(B) do
+      local a = A[i]
+      if a then P(("  %s posts/min: %d cycles, dump in %d%%, %d units dumped, bought %d = %.2f per bait unit (break-even ~1)%s"):format(
+        b[2] > 1e8 and (b[1] .. "+") or (b[1] .. "-" .. b[2]), a.n, math.floor(100 * a.dump / a.n + 0.5), a.dq, a.bought, a.bought / a.bq, a.n < 30 and " |cff888888(under 30 cycles)|r" or "")) end
+    end
+  end
   function SN.DumpWatch(id, rows)
+    pcall(SN.FlowWatch, id, rows)
     pcall(SN.CycWatch, id, rows)
     local ls = SN.lastSale
     if not ls or ls.id ~= id then return end
@@ -10063,7 +10160,7 @@ do
       if st == "confirm" then act = "confirm post"
       elseif st == "cancel" and cb and cb.aidT and (GetTime() - cb.aidT) * 1000 >= (c.cancelMs or 300)
              and not (C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady()) then act = "cancel"
-      elseif st == "post" and not ns.quotePending and not ns.pendingBuy and SN.CycReady() then act = "post" end
+      elseif st == "post" and not ns.quotePending and not ns.pendingBuy and SN.CycReady() and SN.FlowOK() then act = "post" end
       if act then
         ws.last = now
         ws.bait = (ws.bait or 0) + 1
@@ -10077,6 +10174,8 @@ do
       if not kind and SN.Probe(now) then ws.last = now; ws.probe = (ws.probe or 0) + 1 return end
       local left = SN.CycLeft()
       if left and left > 0 then idle(("next bait in %.0fs"):format(left)) return end
+      local okF, whyF = SN.FlowOK()
+      if st == "post" and not okF then idle(whyF) return end
     end
     if not kind and SN.Probe(now) then ws.last = now; ws.probe = (ws.probe or 0) + 1 return end
     if not kind then idle(L) return end
@@ -10272,10 +10371,20 @@ do
     end
     SN.wheelOn = want
   end
-  w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 10, -366); w.body:SetPoint("RIGHT", -8, 0); w.body:SetHeight(30)
+  -- 0.54.0: bait size and the market-speed gauge
+  local yM = -366
+  Txt("Bait size", 10, yM)
+  Box(64, yM + 2, 26, function() return tostring(SN.Cfg().baitQ or 1) end,
+    function(t) local v = tonumber(t); local c = SN.Cfg(); if v and v >= 1 and v <= 50 then c.baitQ = math.floor(v); c.baitQs = nil end end)
+  local mkt = Txt("", 100, yM, "GameFontHighlightSmall", 230)
+  Check(336, yM, "Gate", function() return SN.Cfg().gate ~= false end, function(v) SN.Cfg().gate = v end)
+  SN.mktTxt = mkt
+  f:SetHeight(458)
+  w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 10, -388); w.body:SetPoint("RIGHT", -8, 0); w.body:SetHeight(30)
 
   function SN.Fill()
     local c, h = SN.Cfg(), SN.Focus()
+    if SN.mktTxt then local okT, t = pcall(SN.FlowText); SN.mktTxt:SetText(okT and t or "") end
     if SN.UpdateBait then pcall(SN.UpdateBait) end
     if SN.UpdateLadder then pcall(SN.UpdateLadder) end
     for i, x in ipairs(SN.HERBS) do

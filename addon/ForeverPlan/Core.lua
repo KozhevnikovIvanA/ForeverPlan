@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.55.5"
+local VERSION = "0.55.6"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -947,7 +947,7 @@ local function OnCommodityResults(id)
   end
   table.sort(rows, function(a, b) return a.unit < b.unit end)
   if ns.RawSearch then pcall(ns.RawSearch, id, n) end
-  ns.search = { itemID = id, kind = "commodity", rows = rows, time = GetTime() }
+  ns.search = { itemID = id, kind = "commodity", rows = rows, time = GetTime(), rTP = (GetTimePreciseSec and GetTimePreciseSec()) or GetTime() }
   ns.searchCache[id] = ns.search
   SaveSample(id, "commodity", rows)
   if ns.RepostOnResults then local okR, errR = pcall(ns.RepostOnResults, id); if not okR then Log("repost: " .. tostring(errR)) end end
@@ -4864,13 +4864,17 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
         if a1 > q.maxUnit then P(("price moved to %s (max %s): +%s in total, accepted"):format(money(a1), money(q.maxUnit), money(extra))); Log(("quote %d over max by %d total, accepted"):format(q.itemID, extra)) end
         ns.quote = { itemID = q.itemID, qty = q.qty, unit = a1, total = a2, qT = GetTime() }
         if ns.SN and ns.SN.TR then pcall(ns.SN.TR, "q") end
+        if ns.SN and ns.SN.HuntNote then pcall(ns.SN.HuntNote, "quote", a1) end
       else
-        pcall(C_AuctionHouse.CancelCommoditiesPurchase)
+        -- 0.55.6: no Cancel for a Snipe quote: it is one more AH message (answered with error 10) that takes a slot
+        -- and can knock our next price check out of the queue; the next price check replaces the open quote anyway
+        if not (ns.snipeSt and q.st == ns.snipeSt) then pcall(C_AuctionHouse.CancelCommoditiesPurchase) end
+        if ns.SN and ns.SN.HuntEnd and ns.snipeSt and q.st == ns.snipeSt then pcall(ns.SN.HuntEnd, "GONE at quote", a1) end
         if ns.snipeSt and q.st == ns.snipeSt then
           -- 0.45.9: someone took the cheap units: drop the old list and search again at once
           P(("snipe: gone, quote %s > max %s (nothing paid)"):format(money(a1), money(q.maxUnit)))
           if ns.SN and ns.SN.cyc then ns.SN.cyc.lost = (ns.SN.cyc.lost or 0) + 1 end
-          Log(("snipe quote %d x%d @%d > max %d, cancelled"):format(q.itemID, q.qty or 0, a1, q.maxUnit))
+          Log(("snipe quote %d x%d @%d > max %d, not taken (no cancel sent)"):format(q.itemID, q.qty or 0, a1, q.maxUnit))
           if ns.SN and ns.SN.TestCount then pcall(ns.SN.TestCount, "gone", q.qty) end
           local sc = ns.searchCache and ns.searchCache[q.itemID]; if sc then sc.time = 0 end
           if ns.SN then ns.SN.huntT = nil; if ns.SN.Kick then pcall(ns.SN.Kick, q.itemID) end end
@@ -4884,6 +4888,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
   elseif e == "COMMODITY_PRICE_UNAVAILABLE" or e == "COMMODITY_PURCHASE_FAILED" then
     local qT = ns.quotePending
     if qT and qT.t and e == "COMMODITY_PRICE_UNAVAILABLE" then Log(("timing: price check UNAVAILABLE after %d ms"):format(math.floor((GetTime() - qT.t) * 1000 + 0.5))) end
+    if ns.SN and ns.SN.HuntEnd then pcall(ns.SN.HuntEnd, e == "COMMODITY_PURCHASE_FAILED" and "FAILED at confirm" or "price unavailable") end
     local pbT = ns.pendingBuy
     if pbT and pbT.t and e == "COMMODITY_PURCHASE_FAILED" then pcall(ns.TM, "confirm", GetTime() - pbT.t, "fail"); Log(("timing: confirm failed after %d ms"):format(math.floor((GetTime() - pbT.t) * 1000 + 0.5))) end
     ns.quotePending, ns.quote = nil, nil
@@ -4925,6 +4930,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
       DB.mailIn[pb.itemID] = (DB.mailIn[pb.itemID] or 0) + (pb.qty or 0)   -- AH purchases arrive by mail
     end
     P("purchase done")
+    if ns.SN and ns.SN.HuntEnd then pcall(ns.SN.HuntEnd, "BOUGHT", pb and pb.unit) end
     if pb and ns.snipeSt and pb.st == ns.snipeSt and ns.SN and ns.SN.Kick then pcall(ns.SN.Kick, pb.itemID) end
   elseif e == "UI_ERROR_MESSAGE" then
     if ns.ahOpen or ns.merchantOpen or ns.tradeOpen then
@@ -9021,6 +9027,58 @@ do
   end
   -- 0.54.9: why the buy path did or didn't fire, logged whenever a dump is seen (2 dumps on 14 Dec 11:53-11:54
   -- sat on the list for 1-2 s and the addon never sent a price check)
+  -- 0.55.6 HUNT: one deal = one hunt, a strict sequence: list shows cheap units -> price check -> quote -> confirm ->
+  -- result. While a hunt runs nothing else of ours enters the AH queue (no search, no bait), because the queue holds
+  -- one message and a new one knocks the waiting one out. Each hunt ends in one log line with every step's time
+  -- from the moment the list arrived, plus any other message that went into the queue meanwhile (should be none).
+  function SN.HTP() return (GetTimePreciseSec and GetTimePreciseSec()) or GetTime() end
+  function SN.HuntOn()
+    local h = SN.hunt
+    if not h then return false end
+    if GetTime() - h.t > 4 then pcall(SN.HuntEnd, "timeout 4 s") return false end
+    return true
+  end
+  function SN.HuntStart(id, n, lim, cheapQ)
+    if SN.hunt then pcall(SN.HuntEnd, "replaced by a new ask") end
+    local tp = SN.HTP()
+    local sc = ns.searchCache and ns.searchCache[id]
+    SN.huntN = (SN.huntN or 0) + 1
+    SN.hunt = { n = SN.huntN, id = id, ask = n, lim = lim, cheap = cheapQ, seen = (sc and sc.rTP) or tp, run = tp, t = GetTime(), intr = {} }
+  end
+  function SN.HuntNote(kind, v)
+    local h = SN.hunt
+    if not h then return end
+    local tp = SN.HTP()
+    if kind == "quote" then h.q = v; h.qT = h.qT or tp
+    elseif kind == "confirm" then h.cRun = h.cRun or tp end
+  end
+  -- from the queue model: every QUEUED/SENT/RESPONSE/DROPPED of our messages while a hunt runs
+  function SN.HuntAQ(ev, k)
+    local h = SN.hunt
+    if not h then return end
+    local tp = SN.HTP()
+    if k == "p" or k == "c" then
+      local key = k .. ev
+      if ev == "D" then h.intr[#h.intr + 1] = ("%s DROPPED %+d"):format(k == "p" and "price check" or "confirm", math.floor((tp - h.seen) * 1000 + 0.5))
+      elseif not h[key] then h[key] = tp end
+    elseif ev == "Q" or ev == "S" then
+      h.intr[#h.intr + 1] = ("%s %s %+d"):format(({ s = "search", b = "post", x = "cancel" })[k] or "unknown", ev == "Q" and "queued" or "sent", math.floor((tp - h.seen) * 1000 + 0.5))
+    end
+  end
+  function SN.HuntEnd(out, v)
+    local h = SN.hunt
+    if not h then return end
+    SN.hunt = nil
+    local function ms(x) return x and ("%+d"):format(math.floor((x - h.seen) * 1000 + 0.5)) or "-" end
+    Log(("hunt #%d x%d of %s cheap @<=%s | list +0, wheel %s | price check queued %s, sent %s, answered %s%s | confirm pressed %s, queued %s, sent %s, answered %s | %s%s | other messages: %s"):format(
+      h.n, h.ask or 0, tostring(h.cheap), tostring(h.lim), ms(h.run), ms(h.pQ), ms(h.pS), ms(h.pR), h.q and (" @" .. h.q) or "",
+      ms(h.cRun), ms(h.cQ), ms(h.cS), ms(h.cR), out, v and (" " .. tostring(v)) or "", #h.intr > 0 and table.concat(h.intr, ", ") or "none"))
+    DB.hunts = DB.hunts or {}
+    local function r(x) return x and math.floor((x - h.seen) * 1000 + 0.5) or nil end
+    table.insert(DB.hunts, { t = time(), n = h.n, ask = h.ask, cheap = h.cheap, lim = h.lim, run = r(h.run), pQ = r(h.pQ), pS = r(h.pS), pR = r(h.pR),
+      q = h.q, cRun = r(h.cRun), cQ = r(h.cQ), cS = r(h.cS), cR = r(h.cR), out = out, intr = #h.intr > 0 and table.concat(h.intr, ", ") or nil })
+    while #DB.hunts > 2000 do table.remove(DB.hunts, 1) end
+  end
   function SN.WhyNoBuy()
     local h = SN.Focus()
     local l, lim = Look(h), SN.Limit(h)
@@ -9058,6 +9116,7 @@ do
         end
       else
         Log(("snipe: dropped confirm %d x%d, quote gone (%s s left): asking for a new price"):format(pb.itemID, pb.qty or 0, tostring(left)))
+        pcall(SN.HuntEnd, "confirm dropped, quote gone")
         ns.pendingBuy = nil; pb = nil
       end
     end
@@ -9067,7 +9126,7 @@ do
       local lim = h and SN.Limit(h)
       local left = C_AuctionHouse.GetQuoteDurationRemaining and C_AuctionHouse.GetQuoteDurationRemaining()
       if (left and left <= 0) or not lim or q.unit > lim then
-        if not lim or q.unit > lim then pcall(C_AuctionHouse.CancelCommoditiesPurchase) end
+        if not lim or q.unit > lim then pcall(SN.HuntEnd, "quote over limit", q.unit) end   -- 0.55.6: no Cancel message
         ns.quote = nil
       else
         return { label = ("Confirm %d %s @ %s"):format(q.qty, ItemName(q.itemID), money(math.floor(q.unit))),
@@ -9078,6 +9137,7 @@ do
                    local t0 = GetTime()
                    ns.snipeSt = ns.snipeSt or {}
                    ns.pendingBuy = { st = ns.snipeSt, itemID = q.itemID, qty = q.qty, unit = q.unit, t = t0 }
+                   pcall(SN.HuntNote, "confirm")
                    if call(C_AuctionHouse.ConfirmCommoditiesPurchase, q.itemID, q.qty) then
                      Log(("snipe confirm %d x%d @%d, quote %s ms old"):format(q.itemID, q.qty, math.floor(q.unit), q.qT and tostring(math.floor((t0 - q.qT) * 1000 + 0.5)) or "?"))
                      pcall(SN.TR, "c")
@@ -9106,7 +9166,8 @@ do
                  if ns.search and ns.search.pending then busy = ("search in flight %.1fs"):format(GetTime() - (ns.search.time or GetTime())) end
                  if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then busy = (busy and busy .. ", " or "") .. "AH busy" end
                  ns.quotePending = { itemID = h.id, qty = n, maxUnit = lim, strict = true, t = GetTime(), st = ns.snipeSt, busy = busy, both = both }
-                 if not call(C_AuctionHouse.StartCommoditiesPurchase, h.id, n) then ns.quotePending = nil return end
+                 pcall(SN.HuntStart, h.id, n, lim, l and l.q)
+                 if not call(C_AuctionHouse.StartCommoditiesPurchase, h.id, n) then ns.quotePending = nil; pcall(SN.HuntEnd, "price check call refused") return end
                  local cyS = SN.cyc
                  if cyS and cyS.split and not cyS.splitUsed then
                    cyS.splitUsed = true; cyS.splitAsk = n; cyS.splitOf = l and (l.q - (SN.Leave(h) and 1 or 0)) or nil
@@ -9176,11 +9237,12 @@ do
     if pb0 and ns.snipeSt and pb0.st == ns.snipeSt and GetTime() - (pb0.t or 0) > 4 then
       ns.pendingBuy = nil
       Log(("snipe: purchase %d x%d got no answer in 4 s, cleared (check your bags/mail)"):format(pb0.itemID or 0, pb0.qty or 0))
+      pcall(SN.HuntEnd, "confirm: no answer in 4 s")
       SN.Kick(pb0.itemID); ns.Refresh()
     end
     local qp = ns.quotePending
     if qp and tracked[qp.itemID] and GetTime() - (qp.t or 0) > 2.5 then
-      ns.quotePending = nil; Log("snipe: price check got no answer in 2.5 s, cleared"); ns.Refresh()
+      ns.quotePending = nil; Log("snipe: price check got no answer in 2.5 s, cleared"); pcall(SN.HuntEnd, "price check: no answer in 2.5 s"); ns.Refresh()
     end
     local q = ns.quote
     if q and tracked[q.itemID] and C_AuctionHouse.GetQuoteDurationRemaining then
@@ -10356,7 +10418,7 @@ do
       if st == "confirm" then act = "confirm post"
       elseif st == "cancel" and cb and cb.aidT and (GetTime() - cb.aidT) * 1000 >= (c.cancelMs or 300)
              and not (C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady()) then act = "cancel"
-      elseif st == "post" and not ns.quotePending and not ns.pendingBuy and SN.CycReady() and SN.FlowOK() then act = "post" end
+      elseif st == "post" and not ns.quotePending and not ns.pendingBuy and not SN.HuntOn() and SN.CycReady() and SN.FlowOK() then act = "post" end
       if act then
         ws.last = now
         ws.bait = (ws.bait or 0) + 1
@@ -10417,17 +10479,20 @@ do
       local aq, af = SN.aq, SN.af
       if not aq or not ns.ahOpen then aq = {}; af = {}; SN.aq, SN.af = aq, af end
       local now = GetTime()
-      if e == "AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED" then aq[#aq + 1] = ns.sendKind or "?"; SN.aqT = now
+      if e == "AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED" then aq[#aq + 1] = ns.sendKind or "?"; SN.aqT = now; pcall(SN.HuntAQ, "Q", ns.sendKind or "?")
       elseif e == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
         local k = (#aq > 0 and table.remove(aq, 1)) or ns.sendKind or "?"
         SN.lastDrop = { k = k, t = now }
+        pcall(SN.HuntAQ, "D", k)
         local okD, eD = pcall(SN.OnDropped, k); if not okD then Log("snipe drop handler: " .. tostring(eD)) end
       elseif e == "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT" then
         local k
         if ns.sendKind and #aq == 0 then k = ns.sendKind else k = (#aq > 0 and table.remove(aq, 1)) or "?" end
         af[#af + 1] = k
+        pcall(SN.HuntAQ, "S", k)
       elseif e == "AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED" then
         SN.lastAns = { k = (#af > 0 and table.remove(af, 1)) or "?", t = now }
+        pcall(SN.HuntAQ, "R", SN.lastAns.k)
       elseif e == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
         for i = #af, 1, -1 do af[i] = nil end
       end
@@ -10435,7 +10500,7 @@ do
       while #af > 4 do table.remove(af, 1) end
     end
     -- (a queue entry older than 2 s is a missed event, not a waiting message: never block searching on it)
-    function SN.QueueBusy() return SN.aq ~= nil and #SN.aq > 0 and GetTime() - (SN.aqT or 0) < 2 end
+    function SN.QueueBusy() return (SN.aq ~= nil and #SN.aq > 0 and GetTime() - (SN.aqT or 0) < 2) or (SN.HuntOn and SN.HuntOn()) end
     tf:SetScript("OnEvent", function(_, e)
       pcall(SN.TR, codes[e] or e)
       pcall(SN.AQ, e)

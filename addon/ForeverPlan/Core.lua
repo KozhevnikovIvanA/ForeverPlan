@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.55.2"
+local VERSION = "0.55.3"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -9017,6 +9017,27 @@ do
     if SN.w then pcall(SN.Fill); local okP, pt = pcall(SN.ProfitText); head = okP and pt or "" end
     if not ns.ahOpen then pcall(SN.Why, "exit-ah-closed"); return { label = "(open the AH)", text = head .. Lines() } end
     local pb, q, qp = ns.pendingBuy, ns.quote, ns.quotePending
+    -- 0.55.3: a Confirm the AH throttle dropped (14 Dec: 2 of 6 confirms, 15 units lost while the dump was still up):
+    -- confirm again on the next tick while the quote is alive, else forget it so the next tick asks for a new price
+    if pb and tracked[pb.itemID] and pb.dropped then
+      local left = C_AuctionHouse.GetQuoteDurationRemaining and C_AuctionHouse.GetQuoteDurationRemaining()
+      local ready = not (C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady())
+      if (pb.retries or 0) < 2 and left and left > 0 then
+        if ready then
+          return { label = ("Confirm %d %s again (dropped)"):format(pb.qty or 0, ItemName(pb.itemID)), text = head .. Lines(),
+                   run = function()
+                     pb.dropped = nil; pb.retries = (pb.retries or 0) + 1; pb.t = GetTime()
+                     local okC = call(C_AuctionHouse.ConfirmCommoditiesPurchase, pb.itemID, pb.qty)
+                     Log(("snipe confirm AGAIN %d x%d (try %d, quote %.1fs left): %s"):format(pb.itemID, pb.qty or 0, pb.retries, left, tostring(okC)))
+                     pcall(SN.TR, "c")
+                     if not okC then ns.pendingBuy = nil end
+                   end }
+        end
+      else
+        Log(("snipe: dropped confirm %d x%d, quote gone (%s s left): asking for a new price"):format(pb.itemID, pb.qty or 0, tostring(left)))
+        ns.pendingBuy = nil; pb = nil
+      end
+    end
     if pb and tracked[pb.itemID] then pcall(SN.Why, "exit-buying", nil, nil, nil, nil, ("%d x%d %.1fs old"):format(pb.itemID or 0, pb.qty or 0, GetTime() - (pb.t or 0))); return { label = "Buying...", text = head .. Lines() } end
     if q and tracked[q.itemID] then
       local h; for _, x in ipairs(SN.HERBS) do if x.id == q.itemID then h = x end end
@@ -9857,6 +9878,13 @@ do
           ns.quotePending = nil
           if qpD.probe == "req" and SN.pr then SN.pr.req = SN.pr.req or qpD.qty end
           Log(("snipe: price check %s x%d was the dropped one (sent %d ms ago), cleared"):format(tostring(qpD.probe or "buy"), qpD.qty or 0, math.floor((GetTime() - qpD.t) * 1000)))
+          ns.Refresh()
+        end
+        -- 0.55.3: a Confirm sent in the last 1.5 s with no answer yet is the dropped one: confirm again on the next tick
+        local pbD = ns.pendingBuy
+        if not (qpD and qpD.t and GetTime() - qpD.t < 2) and pbD and pbD.t and GetTime() - pbD.t < 1.5 and not pbD.both and tracked[pbD.itemID] then
+          pbD.dropped = true
+          Log(("snipe: confirm %d x%d was the dropped one (sent %d ms ago): confirming again"):format(pbD.itemID, pbD.qty or 0, math.floor((GetTime() - pbD.t) * 1000)))
           ns.Refresh()
         end
         if cb and not cb.ok and GetTime() - cb.t < 3 then

@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.55.0"
+local VERSION = "0.55.1"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8948,6 +8948,20 @@ do
     for _, h in ipairs(SN.HERBS) do if h.id == id then return h end end
     return SN.HERBS[1]
   end
+  -- 0.55.1 decision tape DB.whyTape: every buy decision (FindDeal and the button's early exits), one line each time
+  -- the outcome or the cheapest price changes: "precise wall code need=.. lim=.. lo=.. cheapQ=.. age=.. afford=.."
+  function SN.Why(code, h, need, l, lim, extra)
+    if not DB then return end
+    local key = code .. "|" .. tostring(l and l.lo) .. "|" .. tostring(l and l.q) .. "|" .. tostring(lim) .. "|" .. tostring(need)
+    if key == SN.whyKey then return end
+    SN.whyKey = key
+    local T = DB.whyTape; if not T then T = {}; DB.whyTape = T end
+    local tp = (GetTimePreciseSec and GetTimePreciseSec()) or GetTime()
+    T[#T + 1] = ("%.3f %d %s need=%s lim=%s lo=%s cheapQ=%s age=%s afford=%s%s"):format(tp, time(), code, tostring(need), tostring(lim),
+      tostring(l and l.lo and math.floor(l.lo)), tostring(l and l.q), l and ("%.2f"):format(l.age) or "nil",
+      lim and tostring(SN.Afford(lim)) or "nil", extra and (" " .. extra) or "")
+    if #T > 12000 then local K = {}; for i = #T - 9999, #T do K[#K + 1] = T[i] end; DB.whyTape = K end
+  end
   local function FindDeal()
     local h = SN.Focus()
     local need = SN.Need(h)
@@ -8960,9 +8974,13 @@ do
       if l and lim and l.age <= fresh and l.q - keep > 0 then
         local n = math.min(l.q - keep, need, SN.Afford(lim))
         if (c.maxPer or 0) > 0 then n = math.min(n, c.maxPer) end
-        if n < 1 then return end
+        if n < 1 then pcall(SN.Why, "n<1", h, need, l, lim, "keep=" .. keep .. " maxPer=" .. tostring(c.maxPer)) return end
+        pcall(SN.Why, "DEAL", h, need, l, lim, "n=" .. n)
         return h, n, lim
       end
+      pcall(SN.Why, (not l and "no-list") or (not lim and "no-limit") or (l.age > fresh and "list-old") or "nothing-cheap", h, need, l, lim, "keep=" .. keep)
+    else
+      pcall(SN.Why, "need-0", h, need, nil, nil, "held=" .. tostring(ns.WT.Held(h.id)) .. " target=" .. tostring(SN.Target(h)))
     end
   end
   local function Oldest()
@@ -8988,9 +9006,9 @@ do
     local c = SN.Cfg()
     local head = SN.w and "" or ("Batch %d flasks, buy at %d%% under the %d-min median.\n"):format(c.batch, math.floor(c.disc * 100 + 0.5), math.floor(c.win / 60))
     if SN.w then pcall(SN.Fill); local okP, pt = pcall(SN.ProfitText); head = okP and pt or "" end
-    if not ns.ahOpen then return { label = "(open the AH)", text = head .. Lines() } end
+    if not ns.ahOpen then pcall(SN.Why, "exit-ah-closed"); return { label = "(open the AH)", text = head .. Lines() } end
     local pb, q, qp = ns.pendingBuy, ns.quote, ns.quotePending
-    if pb and tracked[pb.itemID] then return { label = "Buying...", text = head .. Lines() } end
+    if pb and tracked[pb.itemID] then pcall(SN.Why, "exit-buying", nil, nil, nil, nil, ("%d x%d %.1fs old"):format(pb.itemID or 0, pb.qty or 0, GetTime() - (pb.t or 0))); return { label = "Buying...", text = head .. Lines() } end
     if q and tracked[q.itemID] then
       local h; for _, x in ipairs(SN.HERBS) do if x.id == q.itemID then h = x end end
       local lim = h and SN.Limit(h)
@@ -9016,9 +9034,9 @@ do
       end
     end
     if qp and tracked[qp.itemID] then
-      if GetTime() - (qp.t or 0) > 5 then ns.quotePending = nil else return { label = "(price check...)", text = head .. Lines() } end
+      if GetTime() - (qp.t or 0) > 5 then ns.quotePending = nil else pcall(SN.Why, "exit-pricecheck", nil, nil, nil, nil, ("%.1fs old"):format(GetTime() - (qp.t or 0))); return { label = "(price check...)", text = head .. Lines() } end
     end
-    if ns.pc then return { label = "(wait)", text = "Another window is checking prices.\n" .. Lines() } end
+    if ns.pc then pcall(SN.Why, "exit-otherwindow", nil, nil, nil, nil, tostring(ns.pc.tag)); return { label = "(wait)", text = "Another window is checking prices.\n" .. Lines() } end
     -- a fresh search with cheap units (leaving 1 up as bait, 0.42.7): buy them
     local h, n, lim = FindDeal()
     if h then
@@ -10205,6 +10223,16 @@ do
         ws.idleMsg = now
         local t = tostring(why):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
         P("wheel: nothing to do (" .. t .. ")"); Log("wheel idle: " .. t)
+      end
+    end
+    -- 0.55.1 wheel tape DB.wheelTape: what the button offered on each tick, one line each time it changes
+    do
+      local lab = okD and d and d.label and tostring(d.label):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") or ("error " .. tostring(d))
+      if lab ~= SN.wtLab then
+        SN.wtLab = lab
+        local T = DB.wheelTape; if not T then T = {}; DB.wheelTape = T end
+        T[#T + 1] = ("%.3f %d %s run=%s"):format((GetTimePreciseSec and GetTimePreciseSec()) or now, time(), lab, tostring(okD and d and d.run ~= nil))
+        if #T > 12000 then local K = {}; for i = #T - 9999, #T do K[#K + 1] = T[i] end; DB.wheelTape = K end
       end
     end
     if SN.dumpFlag and SN.dumpFlag > 0 then

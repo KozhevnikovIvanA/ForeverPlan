@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.55.6"
+local VERSION = "0.55.7"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8641,6 +8641,8 @@ do
     if not c.v0544 then c.v0544 = true; c.flowMeasure = 180 end
     -- 0.55.2: bait at 20% (+-3%) under the usual price, a fresh random price for every bait (0.51 was ~27% under)
     if not c.v0552 then c.v0552 = true; c.baitDisc = 0.20; c.baitVar = 0.03 end
+    -- 0.55.7: split test ended (whole lot 65/80 units caught vs half first 92/210): always ask for the whole lot
+    if not c.v0557 then c.v0557 = true; c.splitTest = false end
     return c
   end
   -- 0.53.0: Snipe events in the chat window, with a millisecond clock, so you can watch each race as it happens
@@ -9398,6 +9400,8 @@ do
       elseif a == "flowgood" and v then c.flowGood = v
       elseif a == "measure" and v and v >= 10 then c.flowMeasure = math.floor(v)
       elseif a == "speed" then SN.FlowReport(v or 48) return
+      elseif a == "split" then
+        c.splitTest = (b == "on"); P("snipe split test " .. (c.splitTest and "ON (first ask on a 15+ dump: whole lot or half, random)" or "off (always the whole lot)"))
       elseif a == "baitdisc" then
         if b == "off" then c.baitDisc = nil; P("snipe bait price: fixed (type it in the box)")
         else

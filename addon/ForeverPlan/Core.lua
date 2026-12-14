@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.54.4"
+local VERSION = "0.54.6"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -9614,43 +9614,47 @@ do
     if not tl then return nil end
     for _, d in ipairs({ 7200, 28800, 86400, 172800 }) do if tl <= d then return d - tl end end
   end
-  -- 0.54.3: a post is a NEW auction ID (never seen before) that is fresh (posted <= 60 s ago by its time left) at the
-  -- front of the list. Quantity changes alone are not used: they flip up and down between searches (0.54.2 counted
-  -- ~12 posts/min when the AH's own new-auction data showed ~1.5/min). A price level shows its newest auction's ID.
+  -- 0.54.6: a post = more units at the cheapest price level (or a new cheapest level). The 0.54.5 tape showed these
+  -- rises are real: 35 of 36 stayed (a flicker would fall back to the old number), and the level's auction ID does NOT
+  -- change when someone adds to it, so counting new IDs (0.54.3) missed most posts. A rise that falls back to exactly
+  -- the old number within 3 searches is taken back. Only the front counts (<= cheapest x1.01): people typing their
+  -- own higher price aren't the ones a bait catches.
   function SN.FlowWatch(id, rows)
     local h = SN.Focus()
     if not h or id ~= h.id then return end
     local F = SN.flow
-    if not F or F.id ~= id then F = { id = id, ev = {}, cov = {}, seen = {}, nSeen = 0 }; SN.flow = F end
+    if not F or F.id ~= id then F = { id = id, ev = {}, cov = {}, pend = {} }; SN.flow = F end
     local now = GetTime()
     local front
     for _, r in ipairs(rows) do if (r.qty or 0) - (r.own or 0) > 0 then front = r.unit break end end
     local cur = {}
     for _, r in ipairs(rows) do
       local o = (r.qty or 0) - (r.own or 0)
-      if o > 0 then cur[r.unit] = { q = o, aid = r.aid, tl = r.tl } end
+      if o > 0 then cur[r.unit] = o end
+    end
+    -- take back rises that fell back to the old number
+    F.nS = (F.nS or 0) + 1
+    for i = #F.pend, 1, -1 do
+      local e = F.pend[i]
+      if cur[e.p] == e.q0 and e.ev then e.ev.n = e.ev.n - 1; e.ev.u = e.ev.u - e.d; table.remove(F.pend, i)
+      elseif F.nS - e.s >= 3 then table.remove(F.pend, i) end
     end
     local dt = F.t and (now - F.t)
-    local counting = F.prev and dt and dt <= 3 and front
-    local band = front and math.max(front, F.front or front) * 1.01
-    local n, u = 0, 0
-    for p, x in pairs(cur) do
-      if x.aid and not F.seen[x.aid] then
-        F.seen[x.aid] = true; F.nSeen = F.nSeen + 1
-        if counting and p <= band then
-          local age = SN.AgeOf(x.tl)
-          if age and age <= 60 then
-            local was = F.prev[p]
-            n = n + 1
-            u = u + ((was and x.q > was.q) and (x.q - was.q) or (not was and x.q) or 0)
+    if F.prev and dt and dt <= 3 and front then
+      local band = math.max(front, F.front or front) * 1.01
+      local ev = { t = now, n = 0, u = 0, p = front }
+      for p, q in pairs(cur) do
+        if p <= band then
+          local was = F.prev[p]
+          if not was then ev.n = ev.n + 1; ev.u = ev.u + q
+          elseif q > was then
+            ev.n = ev.n + 1; ev.u = ev.u + (q - was)
+            F.pend[#F.pend + 1] = { p = p, q0 = was, d = q - was, s = F.nS, ev = ev }
           end
         end
       end
-    end
-    if F.nSeen > 20000 then F.seen, F.nSeen = {}, 0 end
-    if counting then
       F.cov[#F.cov + 1] = { t = now, dt = dt }
-      if n > 0 then F.ev[#F.ev + 1] = { t = now, n = n, u = u, p = front } end
+      if ev.n > 0 then F.ev[#F.ev + 1] = ev end
       while F.cov[1] and now - F.cov[1].t > 300 do table.remove(F.cov, 1) end
       while F.ev[1] and now - F.ev[1].t > 300 do table.remove(F.ev, 1) end
     end
@@ -9661,7 +9665,7 @@ do
     local F = SN.flow
     if not F then return nil, nil, 0 end
     local cov = 0; for _, x in ipairs(F.cov) do cov = cov + x.dt end
-    local n, u = 0, 0; for _, x in ipairs(F.ev) do n = n + x.n; u = u + x.u end
+    local n, u = 0, 0; for _, x in ipairs(F.ev) do n = n + math.max(0, x.n); u = u + math.max(0, x.u) end
     if cov < 1 then return nil, nil, cov end
     return 60 * n / cov, 60 * u / cov, cov
   end
@@ -9670,7 +9674,7 @@ do
     local F = SN.flow
     if not F or #F.ev == 0 then return nil end
     local t = {}
-    for _, x in ipairs(F.ev) do if x.u > 0 then t[#t + 1] = math.floor(x.u / math.max(1, x.n) + 0.5) end end
+    for _, x in ipairs(F.ev) do if x.n > 0 and x.u > 0 then t[#t + 1] = math.floor(x.u / x.n + 0.5) end end
     if #t == 0 then return nil end
     table.sort(t)
     return t[math.floor((#t + 1) / 2)]

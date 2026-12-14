@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.54.2"
+local VERSION = "0.54.4"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8615,6 +8615,8 @@ do
     if not c.v0540 then c.v0540 = true; c.baitQs = nil; c.baitQ = 1; c.gate = true; c.flowMin = 1.5; c.flowGood = 3; c.flowMeasure = 60 end
     if not c.v0541 then c.v0541 = true; c.flowMinU = 25; c.flowGoodU = 50 end
     if not c.v0542 then c.v0542 = true; c.flowMin = 1.5; c.flowGood = 3 end
+    -- 0.54.4: at ~1.5 posts/min, 60 s holds ~1-2 posts (pure luck); 180 s holds ~5, enough to tell slow from busy
+    if not c.v0544 then c.v0544 = true; c.flowMeasure = 180 end
     return c
   end
   -- 0.53.0: Snipe events in the chat window, with a millisecond clock, so you can watch each race as it happens
@@ -9610,13 +9612,16 @@ do
   -- new to us only counts if its newest auction is fresh (time left within 60 s of a full 8/24/48 h listing).
   function SN.AgeOf(tl)   -- not a local: the main chunk is at Lua's 200-locals limit
     if not tl then return nil end
-    for _, d in ipairs({ 28800, 86400, 172800 }) do if tl <= d then return d - tl end end
+    for _, d in ipairs({ 7200, 28800, 86400, 172800 }) do if tl <= d then return d - tl end end
   end
+  -- 0.54.3: a post is a NEW auction ID (never seen before) that is fresh (posted <= 60 s ago by its time left) at the
+  -- front of the list. Quantity changes alone are not used: they flip up and down between searches (0.54.2 counted
+  -- ~12 posts/min when the AH's own new-auction data showed ~1.5/min). A price level shows its newest auction's ID.
   function SN.FlowWatch(id, rows)
     local h = SN.Focus()
     if not h or id ~= h.id then return end
     local F = SN.flow
-    if not F or F.id ~= id then F = { id = id, ev = {}, cov = {} }; SN.flow = F end
+    if not F or F.id ~= id then F = { id = id, ev = {}, cov = {}, seen = {}, nSeen = 0 }; SN.flow = F end
     local now = GetTime()
     local front
     for _, r in ipairs(rows) do if (r.qty or 0) - (r.own or 0) > 0 then front = r.unit break end end
@@ -9626,18 +9631,24 @@ do
       if o > 0 then cur[r.unit] = { q = o, aid = r.aid, tl = r.tl } end
     end
     local dt = F.t and (now - F.t)
-    if F.prev and dt and dt <= 3 and front then
-      local band = math.max(front, F.front or front) * 1.01
-      local n, u = 0, 0
-      for p, x in pairs(cur) do
-        if p <= band then
-          local was = F.prev[p]
-          if not was then
-            local age = SN.AgeOf(x.tl)
-            if age and age <= 60 then n = n + 1; u = u + x.q end
-          elseif x.q > was.q then n = n + 1; u = u + (x.q - was.q) end
+    local counting = F.prev and dt and dt <= 3 and front
+    local band = front and math.max(front, F.front or front) * 1.01
+    local n, u = 0, 0
+    for p, x in pairs(cur) do
+      if x.aid and not F.seen[x.aid] then
+        F.seen[x.aid] = true; F.nSeen = F.nSeen + 1
+        if counting and p <= band then
+          local age = SN.AgeOf(x.tl)
+          if age and age <= 60 then
+            local was = F.prev[p]
+            n = n + 1
+            u = u + ((was and x.q > was.q) and (x.q - was.q) or (not was and x.q) or 0)
+          end
         end
       end
+    end
+    if F.nSeen > 20000 then F.seen, F.nSeen = {}, 0 end
+    if counting then
       F.cov[#F.cov + 1] = { t = now, dt = dt }
       if n > 0 then F.ev[#F.ev + 1] = { t = now, n = n, u = u, p = front } end
       while F.cov[1] and now - F.cov[1].t > 300 do table.remove(F.cov, 1) end
@@ -9659,7 +9670,8 @@ do
     local F = SN.flow
     if not F or #F.ev == 0 then return nil end
     local t = {}
-    for _, x in ipairs(F.ev) do t[#t + 1] = math.floor(x.u / math.max(1, x.n) + 0.5) end
+    for _, x in ipairs(F.ev) do if x.u > 0 then t[#t + 1] = math.floor(x.u / math.max(1, x.n) + 0.5) end end
+    if #t == 0 then return nil end
     table.sort(t)
     return t[math.floor((#t + 1) / 2)]
   end

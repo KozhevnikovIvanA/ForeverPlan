@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.54.6"
+local VERSION = "0.54.7"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -9631,6 +9631,17 @@ do
     for _, r in ipairs(rows) do
       local o = (r.qty or 0) - (r.own or 0)
       if o > 0 then cur[r.unit] = o end
+    end
+    -- flow tape (0.54.5, restored in 0.54.7): 6 cheapest levels per search as price:others:own:auctionID:age
+    if DB then
+      local T = DB.flowTape; if not T then T = {}; DB.flowTape = T end
+      local parts, k = {}, 0
+      for _, r in ipairs(rows) do
+        k = k + 1; if k > 6 then break end
+        parts[#parts + 1] = ("%d:%d:%d:%s:%s"):format(r.unit or 0, (r.qty or 0) - (r.own or 0), r.own or 0, tostring(r.aid or "-"), tostring(SN.AgeOf(r.tl) or "-"))
+      end
+      T[#T + 1] = ("%.3f %d %s"):format(GetTimePreciseSec and GetTimePreciseSec() or now, time(), table.concat(parts, " "))
+      if #T > 12000 then local K = {}; for i = #T - 9999, #T do K[#K + 1] = T[i] end; DB.flowTape = K end
     end
     -- take back rises that fell back to the old number
     F.nS = (F.nS or 0) + 1

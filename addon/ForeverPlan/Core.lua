@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.56.2"
+local VERSION = "0.56.3"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8650,6 +8650,9 @@ do
     if not c.v0560 then c.v0560 = true; c.probe = true; c.probeN = 15; c.probeWin = 8; c.modeAB = true; SN.pr = nil end
     -- 0.56.1: A/B off, every cycle probes; probe window 10 s after the sale or the last deal (8-9 s held 12% of dumped units)
     if not c.v0561 then c.v0561 = true; c.modeAB = false; c.probe = true; c.probeWin = 10 end
+    -- 0.56.3: a probe quote whose AVERAGE is <= 85% of the usual price is confirmed at once, even if it mixes dumped
+    -- and market units (15 Dec: 3 of 4 lost dumps were mixed quotes we re-sized instead, ~1.2 s too late)
+    if not c.v0563 then c.v0563 = true; c.mixAvg = 0.85 end
     return c
   end
   -- 0.53.0: Snipe events in the chat window, with a millisecond clock, so you can watch each race as it happens
@@ -9134,8 +9137,9 @@ do
       local h; for _, x in ipairs(SN.HERBS) do if x.id == q.itemID then h = x end end
       local lim = h and SN.Limit(h)
       local left = C_AuctionHouse.GetQuoteDurationRemaining and C_AuctionHouse.GetQuoteDurationRemaining()
-      if (left and left <= 0) or not lim or q.unit > lim then
-        if not lim or q.unit > lim then pcall(SN.HuntEnd, "quote over limit", q.unit) end   -- 0.55.6: no Cancel message
+      local okL = lim and math.max(lim, q.okMax or 0)   -- 0.56.3: a mixed probe quote may be over the limit
+      if (left and left <= 0) or not lim or q.unit > okL then
+        if not lim or q.unit > okL then pcall(SN.HuntEnd, "quote over limit", q.unit) end   -- 0.55.6: no Cancel message
         ns.quote = nil
       else
         return { label = ("Confirm %d %s @ %s"):format(q.qty, ItemName(q.itemID), money(math.floor(q.unit))),
@@ -10266,6 +10270,12 @@ do
     local c = SN.Cfg()
     if not c.probe or not ns.ahOpen then return false end
     if c.modeAB and not (SN.cyc and SN.cyc.mode == "probe") and not (SN.pr and (SN.pr.req or SN.pr.big)) then return false end
+    -- 0.56.3: never while our own bait is listed (posted, not sold yet): a quote can include our own unit, and a
+    -- confirm that tries to buy it fails (15 Dec 16:57:24)
+    if c.cycle and SN.cyc and not SN.cyc.soldG then
+      if SN.pr and (SN.pr.req or SN.pr.big) then Log("probe: our bait is up, dropping the pending re-ask"); SN.pr.req, SN.pr.big = nil, nil end
+      return false
+    end
     if ns.quotePending or ns.quote or ns.pendingBuy or ns.pc then return false end
     if SN.holdUntil and now < SN.holdUntil then return false end
     local h = SN.Focus(); if not h then return false end
@@ -10321,22 +10331,29 @@ do
     SN.probeAnsT = GetTime()
     if c.probeDebug then Log(("probe %s answer: %d units, total %s, unit %s, %d ms"):format(q.probe, q.qty, tostring(total), tostring(unit), ms)) end
     if not unit or not total then pcall(C_AuctionHouse.CancelCommoditiesPurchase) return end
+    if c.cycle and SN.cyc and not SN.cyc.soldG and q.probe ~= "qtest" then
+      Log(("probe %s answer ignored: our bait went up meanwhile (%d x%d)"):format(q.probe, unit, q.qty))
+      return
+    end
     if q.probe == "qtest" then
       pr.qq = { itemID = q.itemID, qty = q.qty, unit = unit, total = total }
       Log(("qtest: quote %d units for %d (%d each) in %d ms; next tick confirms 1"):format(q.qty, total, unit, ms))
       return
     end
-    if unit <= q.maxUnit then
+    local usual = SN.Baseline(q.itemID) or ((pr.base and pr.n and pr.n > 0) and pr.base / pr.n) or nil
+    local okMax = math.max(q.maxUnit, usual and math.floor(usual * (c.mixAvg or 0.85)) or 0)
+    if unit <= okMax then
       local h0 = SN.Focus()
-      local fit = math.min(SN.Need(h0), SN.Afford(q.maxUnit))
+      local fit = math.min(SN.Need(h0), SN.Afford(okMax))
       if fit < q.qty then
         -- can't take the whole quote (gold or target): ask again for what fits
         if fit >= 1 then pr.req = fit end
         Log(("probe %s HIT %d but only %d fit (gold/target): re-asking"):format(q.probe, q.qty, fit))
         return
       end
-      ns.quote = { itemID = q.itemID, qty = q.qty, unit = unit, total = total, qT = GetTime() }
+      ns.quote = { itemID = q.itemID, qty = q.qty, unit = unit, total = total, qT = GetTime(), okMax = okMax }
       ps.hit = ps.hit + 1; SN.lastDealT = GetTime()
+      if unit > q.maxUnit then Log(("probe %s MIXED HIT: %d at %d average (limit %d, mixed ok up to %d = %d%% of usual %d)"):format(q.probe, q.qty, unit, q.maxUnit, okMax, math.floor((c.mixAvg or 0.85) * 100 + 0.5), math.floor(usual or 0))) end
       -- 0.56.0: hunt record for the A/B: "seen" = when the dump was first noticed (this quote, or the probe that sized it)
       pcall(SN.HuntStart, q.itemID, q.qty, q.maxUnit, nil)
       if SN.hunt then

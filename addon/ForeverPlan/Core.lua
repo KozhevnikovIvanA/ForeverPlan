@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.56.1"
+local VERSION = "0.56.2"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -916,6 +916,7 @@ end
 
 local function DoSearch(id)
   if ns.SN and ns.SN.QueueBusy and ns.SN.QueueBusy() then return end   -- 0.55.5: would knock our queued message out
+  if ns.SN and ns.SN.InProbeWin and ns.SN.InProbeWin() then return end   -- 0.56.2: probe window: price checks only
   local key = C_AuctionHouse.MakeItemKey(id)
   local po = (Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0
   ns.search = { itemID = id, pending = true, time = GetTime(), tp = (GetTimePreciseSec and GetTimePreciseSec()) or GetTime(), rows = {} }
@@ -9218,9 +9219,19 @@ do
     return SN.huntT ~= nil or (ns.quotePending ~= nil and tracked[ns.quotePending.itemID] ~= nil) or (ns.quote ~= nil and tracked[ns.quote.itemID] ~= nil)
   end
   -- 0.50.3: the wheel is probing (ticked in the last 2 s): extra searches only steal the AH queue from the probes
+  -- 0.56.2: inside the probe window (from our bait's sale or the last deal, c.probeWin s) no searches at all: each one
+  -- blocks the AH for ~0.65 s that a price check or a confirm needs. Probes find the dumps there.
+  function SN.InProbeWin()
+    local c = SN.Cfg()
+    if not (c.probe and c.cycle) then return false end
+    if c.modeAB and not (SN.cyc and SN.cyc.mode == "probe") then return false end
+    local cy = SN.cyc
+    if not (cy and cy.soldG) then return false end
+    return GetTime() - math.max(cy.soldG, SN.lastDealT or 0) <= (c.probeWin or 10)
+  end
   function SN.Probing() local c = SN.Cfg(); return c.probe and (not c.modeAB or (SN.cyc and SN.cyc.mode == "probe")) and SN.wst and SN.wst.lastTick and GetTime() - SN.wst.lastTick < 2 end
   function SN.Kick(id)
-    if SN.Probing() then return end
+    if SN.Probing() or SN.InProbeWin() then return end
     lastAuto = 0
     SN.huntT = nil
     C_Timer.After(0.05, function()
@@ -9304,6 +9315,7 @@ do
     else
       SN.huntT = nil
     end
+    if SN.InProbeWin() then return end
     if ns.search and ns.search.pending and GetTime() - (ns.search.time or 0) < 3 then return end
     local every = c.every or 0.5
     if SN.fastUntil and GetTime() < SN.fastUntil then every = math.min(every, c.fast or 0.6) end

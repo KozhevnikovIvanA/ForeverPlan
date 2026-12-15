@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.56.0"
+local VERSION = "0.56.1"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8647,6 +8647,8 @@ do
     -- cheap average is confirmed at once, a smaller dump is sized from the drop and quoted exactly) or a "search"
     -- cycle (search -> price check -> confirm as before). Probes run only in the 8 s after our bait sells.
     if not c.v0560 then c.v0560 = true; c.probe = true; c.probeN = 15; c.probeWin = 8; c.modeAB = true; SN.pr = nil end
+    -- 0.56.1: A/B off, every cycle probes; probe window 10 s after the sale or the last deal (8-9 s held 12% of dumped units)
+    if not c.v0561 then c.v0561 = true; c.modeAB = false; c.probe = true; c.probeWin = 10 end
     return c
   end
   -- 0.53.0: Snipe events in the chat window, with a millisecond clock, so you can watch each race as it happens
@@ -10289,7 +10291,9 @@ do
       return false
     end
     ns.snipeSt = ns.snipeSt or {}
-    ns.quotePending = { itemID = h.id, qty = n, maxUnit = lim, strict = true, t = now, st = ns.snipeSt, busy = busy, probe = kind }
+    local retry = kind == "req" and pr.reqRetry or nil
+    if kind == "req" then pr.reqRetry = nil end
+    ns.quotePending = { itemID = h.id, qty = n, maxUnit = lim, strict = true, t = now, st = ns.snipeSt, busy = busy, probe = kind, retry = retry }
     if not call(C_AuctionHouse.StartCommoditiesPurchase, h.id, n) then ns.quotePending = nil return false end
     local ps = SN.ps; ps.n = ps.n + 1; if busy then ps.busy = ps.busy + 1 end
     SN.probeSentT = now
@@ -10319,7 +10323,7 @@ do
         Log(("probe %s HIT %d but only %d fit (gold/target): re-asking"):format(q.probe, q.qty, fit))
         return
       end
-      ns.quote = { itemID = q.itemID, qty = q.qty, unit = unit, total = total }
+      ns.quote = { itemID = q.itemID, qty = q.qty, unit = unit, total = total, qT = GetTime() }
       ps.hit = ps.hit + 1; SN.lastDealT = GetTime()
       -- 0.56.0: hunt record for the A/B: "seen" = when the dump was first noticed (this quote, or the probe that sized it)
       pcall(SN.HuntStart, q.itemID, q.qty, q.maxUnit, nil)
@@ -10341,6 +10345,18 @@ do
     if q.probe == "req" then
       ps.reqMiss = ps.reqMiss + 1
       Log(("probe req MISS: %d at %d each (limit %d) in %d ms%s"):format(q.qty, unit, q.maxUnit, ms, q.busy and " busy" or ""))
+      -- 0.56.1: the size was an estimate. If this quote is still well under the usual price, size the cheap part again
+      -- from it and ask once more (16 Dec: ~12 estimated, quote 12 came back 6223 > 6156; 11 were cheap)
+      local bpR = (c.bait and c.bait[q.itemID]) or q.maxUnit
+      if not q.retry and pr.base and pr.n and pr.n > 0 then
+        local f = pr.base / pr.n
+        local k2 = (f > bpR) and math.floor((q.qty * f - total) / (f - bpR)) or 0
+        if k2 >= 1 and k2 < q.qty then
+          pr.req = k2; pr.reqRetry = true; SN.lastDealT = GetTime()
+          Log(("probe req resized: ~%d of %d cheap (usual %d each, bait %d), asking %d"):format(k2, q.qty, math.floor(f), bpR, k2))
+          return
+        end
+      end
       pr.base = pr.last
       pcall(SN.ProbeSum)
       return

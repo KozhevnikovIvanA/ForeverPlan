@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.56.7"
+local VERSION = "0.56.8"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6662,6 +6662,10 @@ do
     c.products = c.products or { 13511, 13463 }
     c.lots = c.lots or {}
     if not c.v0566 then c.v0566 = true; if not c.floors[13463] then c.floors[13463] = 7000 end; if not c.lots[13463] then c.lots[13463] = 20 end end
+    -- 0.56.8: two different prices: "ignore" = our own units under it are Snipe baits; floor = never sell below it.
+    -- Lots of 20 at 0.770 sold in 3-10 s and 160 at 0.792 still sold: Dreamfoil floor 0.78
+    c.ignore = c.ignore or {}
+    if not c.v0568 then c.v0568 = true; c.ignore[13463] = 7000; c.floors[13463] = 7800 end
     return c
   end
   function TR.Lot(c) c = c or TR.Cfg(); return c.lots[c.id] or c.lot or 1 end
@@ -6671,7 +6675,7 @@ do
     local s = Fresh(id, 30, true)
     if not (s and s.rows) then return nil end
     local e = { age = GetTime() - s.time, s = s, mine = 0, myBest = nil, myPos = nil, other = nil, otherQ = 0, total = 0 }
-    local flE = TR.Floor(id)
+    local flE = TR.Cfg().ignore[id] or TR.Floor(id)
     for i, r in ipairs(s.rows) do
       e.total = e.total + (r.qty or 0)
       local own = r.own or 0
@@ -8781,6 +8785,10 @@ do
     -- under the usual price, no cancel, Dreamfoil focus, 1000 target, 0.52 ceiling
     -- 0.56.7: test baiting at a fixed ~0.41g (+-0.01): do dumps follow a much lower bait, for a bigger margin?
     if not c.v0567 then c.v0567 = true; c.baitFix = 4100; c.baitFixVar = 100 end
+    -- 0.56.8: 0.41 lost (27% of races won vs 70% at ~0.68, -11g vs +15g): back to 19% under. Price checks of 30
+    -- (from 71 recorded dumps: +21% expected vs 15, flat beyond 30); a check is a hit when ~80% of it is cheap;
+    -- profit counted at the resale price after the cut; never buy closer than 5c to that resale price
+    if not c.v0568 then c.v0568 = true; c.baitFix = nil; c.probeN = 30; c.hitFrac = 0.8; c.resaleK = 0.97; c.minMargin = 500; SN.pr = nil; SN.nextBait = nil end
     if not c.v0565 then
       c.v0565 = true
       if c.cycle == nil then c.cycle = true end
@@ -8928,6 +8936,8 @@ do
     return nil, n
   end
   function SN.Cap(h) return SN.Cfg().caps[h.id] or h.cap end
+  -- 0.56.8: what a unit really brings back: relisted a bit under the usual floor (resaleK), minus the 5% AH cut
+  function SN.Resale(b) return math.floor(b * (SN.Cfg().resaleK or 0.97) * 0.95) end
   function SN.Limit(h)
     local b = SN.Baseline(h.id)
     if not b then return nil end
@@ -8938,6 +8948,8 @@ do
       local bp = math.max((c.bait and c.bait[h.id]) or 0, (SN.lastBaitP and SN.lastBaitP[h.id]) or 0)
       lim = math.max(lim, math.min(bp, math.floor(b * 0.9)))
     end
+    -- 0.56.8: never pay more than the resale price after the cut minus c.minMargin (48 units at 0.70-0.74 made 1.8g)
+    lim = math.min(lim, SN.Resale(b) - (c.minMargin or 500))
     return lim
   end
   -- how many to hold in total: set per herb in the window, else per-flask amount x batch
@@ -9062,7 +9074,7 @@ do
     local r = { buyQ = 0, gain = 0, soldQ = 0, soldLoss = 0, expQ = 0, expLoss = 0, open = 0 }
     for _, x in ipairs(DB.snipeLog or {}) do
       if (not t0 or x.t >= t0) and (not onlyId or x.id == onlyId) and x.base then
-        r.buyQ = r.buyQ + x.q; r.gain = r.gain + (x.base * x.q - x.c)
+        r.buyQ = r.buyQ + x.q; r.gain = r.gain + (SN.Resale(x.base) * x.q - x.c)   -- 0.56.8: at the resale price
       end
     end
     -- 0.45.6: bait sold = every sale mail of a Snipe herb priced under its ceiling (you only list that low as bait),
@@ -9086,7 +9098,7 @@ do
                 table.sort(v); base = v[math.floor((#v + 1) / 2)] or cap
               end
               r.soldQ = r.soldQ + m.buyout
-              r.soldLoss = r.soldLoss + (base * m.buyout - (m.bid - (m.cut or 0)))
+              r.soldLoss = r.soldLoss + (SN.Resale(base) * m.buyout - (m.bid - (m.cut or 0)))
             end
           end
         end
@@ -10489,7 +10501,10 @@ do
       return
     end
     local usual = SN.Baseline(q.itemID) or ((pr.base and pr.n and pr.n > 0) and pr.base / pr.n) or nil
-    local okMax = math.max(q.maxUnit, usual and math.floor(usual * (c.mixAvg or 0.85)) or 0)
+    -- 0.56.8: hit = at least hitFrac of the quote is cheap: average <= bait + (1 - hitFrac) x (usual - bait)
+    local bpO = (c.bait and c.bait[q.itemID]) or q.maxUnit
+    local okMax = q.maxUnit
+    if usual and usual > bpO then okMax = math.max(q.maxUnit, math.floor(bpO + (1 - (c.hitFrac or 0.8)) * (usual - bpO))) end
     if unit <= okMax then
       local h0 = SN.Focus()
       local fit = math.min(SN.Need(h0), SN.Afford(okMax))
@@ -10501,7 +10516,7 @@ do
       end
       ns.quote = { itemID = q.itemID, qty = q.qty, unit = unit, total = total, qT = GetTime(), okMax = okMax }
       ps.hit = ps.hit + 1; SN.lastDealT = GetTime()
-      if unit > q.maxUnit then Log(("probe %s MIXED HIT: %d at %d average (limit %d, mixed ok up to %d = %d%% of usual %d)"):format(q.probe, q.qty, unit, q.maxUnit, okMax, math.floor((c.mixAvg or 0.85) * 100 + 0.5), math.floor(usual or 0))) end
+      if unit > q.maxUnit then Log(("probe %s MIXED HIT: %d at %d average (limit %d, mixed ok up to %d = %d%%+ cheap, usual %d)"):format(q.probe, q.qty, unit, q.maxUnit, okMax, math.floor((c.hitFrac or 0.8) * 100 + 0.5), math.floor(usual or 0))) end
       -- 0.56.0: hunt record for the A/B: "seen" = when the dump was first noticed (this quote, or the probe that sized it)
       pcall(SN.HuntStart, q.itemID, q.qty, q.maxUnit, nil)
       if SN.hunt then

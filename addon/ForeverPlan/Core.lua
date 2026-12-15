@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.56.6"
+local VERSION = "0.56.7"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8779,6 +8779,8 @@ do
     if not c.v0563 then c.v0563 = true; c.mixAvg = 0.85 end
     -- 0.56.5: the 15 Dec database loss reset these to defaults: bait cycle on, market gate off, bait 19% (+-1.5%)
     -- under the usual price, no cancel, Dreamfoil focus, 1000 target, 0.52 ceiling
+    -- 0.56.7: test baiting at a fixed ~0.41g (+-0.01): do dumps follow a much lower bait, for a bigger margin?
+    if not c.v0567 then c.v0567 = true; c.baitFix = 4100; c.baitFixVar = 100 end
     if not c.v0565 then
       c.v0565 = true
       if c.cycle == nil then c.cycle = true end
@@ -9567,6 +9569,14 @@ do
       elseif a == "speed" then SN.FlowReport(v or 48) return
       elseif a == "split" then
         c.splitTest = (b == "on"); P("snipe split test " .. (c.splitTest and "ON (first ask on a 15+ dump: whole lot or half, random)" or "off (always the whole lot)"))
+      elseif a == "baitprice" then
+        if b == "off" then c.baitFix = nil; SN.nextBait = nil; P("snipe bait price: back to % under the usual price")
+        else
+          local g, vg = b:match("^([%d%.]+)[/,]?([%d%.]*)$")
+          g, vg = tonumber(g), tonumber(vg)
+          if g and g > 0 then c.baitFix = math.floor(g * 10000 + 0.5); c.baitFixVar = vg and math.floor(vg * 10000 + 0.5) or (c.baitFixVar or 0); SN.nextBait = nil end
+          P(("snipe bait price: fixed %s +- %s"):format(money(c.baitFix or 0), money(c.baitFixVar or 0)))
+        end
       elseif a == "baitdisc" then
         if b == "off" then c.baitDisc = nil; P("snipe bait price: fixed (type it in the box)")
         else
@@ -10179,11 +10189,19 @@ do
   -- 0.55.2: bait price from the usual price: baseline x (1 - baitDisc +- baitVar), rolled once per bait
   function SN.AutoBait(h)
     local c = SN.Cfg()
-    if not c.baitDisc then return end
+    if not (c.baitDisc or c.baitFix) then return end
     local nb = SN.nextBait
     if nb and nb.id == h.id then return end
     local b = SN.Baseline(h.id)
     if not b then return end
+    -- 0.56.7: fixed bait price (c.baitFix copper, +- c.baitFixVar) instead of a % under the usual price
+    if c.baitFix then
+      local p = math.floor(c.baitFix + (math.random() * 2 - 1) * (c.baitFixVar or 0))
+      c.bait = c.bait or {}
+      c.bait[h.id] = p
+      SN.nextBait = { id = h.id, p = p, d = 1 - p / b, b = b }
+      return
+    end
     local d = c.baitDisc + (math.random() * 2 - 1) * (c.baitVar or 0)
     c.bait = c.bait or {}
     c.bait[h.id] = math.floor(b * (1 - d))

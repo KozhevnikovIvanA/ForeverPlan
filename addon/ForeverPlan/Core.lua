@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.56.8"
+local VERSION = "0.56.9"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8788,7 +8788,10 @@ do
     -- 0.56.8: 0.41 lost (27% of races won vs 70% at ~0.68, -11g vs +15g): back to 19% under. Price checks of 30
     -- (from 71 recorded dumps: +21% expected vs 15, flat beyond 30); a check is a hit when ~80% of it is cheap;
     -- profit counted at the resale price after the cut; never buy closer than 5c to that resale price
-    if not c.v0568 then c.v0568 = true; c.baitFix = nil; c.probeN = 30; c.hitFrac = 0.8; c.resaleK = 0.97; c.minMargin = 500; SN.pr = nil; SN.nextBait = nil end
+    if not c.v0568 then c.v0568 = true; c.probeN = 30; c.resaleK = 0.97; c.minMargin = 500; SN.pr = nil end
+    -- 0.56.9: 0.41 again: 16 Dec 00:12-00:32 at 0.41 made +26.3g real over 86 baits (0.31g/bait, 59% of races won):
+    -- the 27% at 20:20 was a fast competitor, not the price. The hit share is now worked out from the bait price
+    if not c.v0569 then c.v0569 = true; c.baitFix = c.baitFix or 4100; c.baitFixVar = c.baitFixVar or 100; c.hitFrac = nil; SN.nextBait = nil end
     if not c.v0565 then
       c.v0565 = true
       if c.cycle == nil then c.cycle = true end
@@ -8938,6 +8941,18 @@ do
   function SN.Cap(h) return SN.Cfg().caps[h.id] or h.cap end
   -- 0.56.8: what a unit really brings back: relisted a bit under the usual floor (resaleK), minus the 5% AH cut
   function SN.Resale(b) return math.floor(b * (SN.Cfg().resaleK or 0.97) * 0.95) end
+  -- 0.56.9: buy straight from a price check when at least this share of it is cheap. Buying now wins ~1.4x as often
+  -- as a second exact check (88% vs 61% at 0.68 baits, 67% vs 47% at 0.41), but every market unit in it loses
+  -- (usual - resale). Break-even share = m / (g x (1 - r) + m), g = resale - bait, m = usual - resale, r = 0.7:
+  -- ~0.76 at 0.68 baits, ~0.40 at 0.41 baits. c.hitFrac overrides.
+  function SN.HitFrac(usual, bait)
+    local c = SN.Cfg()
+    if c.hitFrac then return c.hitFrac end
+    local v = SN.Resale(usual)
+    local g, m, r = v - bait, usual - v, c.reqRatio or 0.7
+    if g <= 0 then return 1 end
+    return math.max(0.2, math.min(0.95, m / (g * (1 - r) + m)))
+  end
   function SN.Limit(h)
     local b = SN.Baseline(h.id)
     if not b then return nil end
@@ -10504,7 +10519,7 @@ do
     -- 0.56.8: hit = at least hitFrac of the quote is cheap: average <= bait + (1 - hitFrac) x (usual - bait)
     local bpO = (c.bait and c.bait[q.itemID]) or q.maxUnit
     local okMax = q.maxUnit
-    if usual and usual > bpO then okMax = math.max(q.maxUnit, math.floor(bpO + (1 - (c.hitFrac or 0.8)) * (usual - bpO))) end
+    if usual and usual > bpO then okMax = math.max(q.maxUnit, math.floor(bpO + (1 - SN.HitFrac(usual, bpO)) * (usual - bpO))) end
     if unit <= okMax then
       local h0 = SN.Focus()
       local fit = math.min(SN.Need(h0), SN.Afford(okMax))
@@ -10516,7 +10531,7 @@ do
       end
       ns.quote = { itemID = q.itemID, qty = q.qty, unit = unit, total = total, qT = GetTime(), okMax = okMax }
       ps.hit = ps.hit + 1; SN.lastDealT = GetTime()
-      if unit > q.maxUnit then Log(("probe %s MIXED HIT: %d at %d average (limit %d, mixed ok up to %d = %d%%+ cheap, usual %d)"):format(q.probe, q.qty, unit, q.maxUnit, okMax, math.floor((c.hitFrac or 0.8) * 100 + 0.5), math.floor(usual or 0))) end
+      if unit > q.maxUnit then Log(("probe %s MIXED HIT: %d at %d average (limit %d, mixed ok up to %d = %d%%+ cheap, usual %d)"):format(q.probe, q.qty, unit, q.maxUnit, okMax, math.floor(SN.HitFrac(usual or bpO, bpO) * 100 + 0.5), math.floor(usual or 0))) end
       -- 0.56.0: hunt record for the A/B: "seen" = when the dump was first noticed (this quote, or the probe that sized it)
       pcall(SN.HuntStart, q.itemID, q.qty, q.maxUnit, nil)
       if SN.hunt then

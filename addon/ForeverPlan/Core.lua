@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.55.8"
+local VERSION = "0.55.9"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -12702,22 +12702,27 @@ end
     Btn(f, ("1. Price check x%d"):format(ASK), 14, -32, 190, function()
       if not ns.ahOpen then Say("open the auction house first") return end
       T = { on = true, t0 = TP(), last = TP(), money = GetMoney() }
+      ns.qtestUntil = GetTime() + 20   -- 0.55.9: no addon searches meanwhile (one queued search drops our price check)
       local okS, err = pcall(C_AuctionHouse.StartCommoditiesPurchase, ID, ASK)
-      Say(okS and ("price check sent: Dreamfoil x%d"):format(ASK) or ("price check error: " .. tostring(err)))
+      Say(okS and ("price check sent: Dreamfoil x%d (addon searches paused 20 s)"):format(ASK) or ("price check error: " .. tostring(err)))
     end)
     Btn(f, ("2. Confirm x%d"):format(BUY), 214, -32, 190, function()
       if not T.on then Say("press 1 first") return end
-      T.last = TP(); T.money = GetMoney()
+      T.last = TP(); T.money = GetMoney(); ns.qtestUntil = GetTime() + 10
       local okC, err = pcall(C_AuctionHouse.ConfirmCommoditiesPurchase, ID, BUY)
       Say(okC and ("confirm sent: x%d (quote was for x%d)"):format(BUY, ASK) or ("confirm error: " .. tostring(err)))
     end)
     Btn(f, "Cancel quote", 14, -186, 120, function()
-      pcall(C_AuctionHouse.CancelCommoditiesPurchase); Say("quote cancelled")
+      pcall(C_AuctionHouse.CancelCommoditiesPurchase); ns.qtestUntil = nil; Say("quote cancelled, searches resume")
     end)
-    Btn(f, "Close", 284, -186, 120, function() f:Hide() end)
+    Btn(f, "Close", 284, -186, 120, function() ns.qtestUntil = nil; f:Hide() end)
     st = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     st:SetPoint("TOPLEFT", 16, -66); st:SetWidth(390); st:SetJustifyH("LEFT")
     st:SetText("Open the AH, stop Snipe, then press 1 and, once the quote shows, press 2.")
+  end
+  if ns.SN and ns.SN.QueueBusy then
+    local old = ns.SN.QueueBusy
+    ns.SN.QueueBusy = function(...) if ns.qtestUntil and GetTime() < ns.qtestUntil then return true end return old(...) end
   end
   SLASH_FOREVERPLANQTEST1 = "/fpq"
   SlashCmdList.FOREVERPLANQTEST = function()

@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.55.9"
+local VERSION = "0.56.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8643,6 +8643,10 @@ do
     if not c.v0552 then c.v0552 = true; c.baitDisc = 0.20; c.baitVar = 0.03 end
     -- 0.55.7: split test ended (whole lot 65/80 units caught vs half first 92/210): always ask for the whole lot
     if not c.v0557 then c.v0557 = true; c.splitTest = false end
+    -- 0.56.0 quote mode A/B: each bait cycle is randomly a "probe" cycle (price checks for 15 find the dump, a
+    -- cheap average is confirmed at once, a smaller dump is sized from the drop and quoted exactly) or a "search"
+    -- cycle (search -> price check -> confirm as before). Probes run only in the 8 s after our bait sells.
+    if not c.v0560 then c.v0560 = true; c.probe = true; c.probeN = 15; c.probeWin = 8; c.modeAB = true; SN.pr = nil end
     return c
   end
   -- 0.53.0: Snipe events in the chat window, with a millisecond clock, so you can watch each race as it happens
@@ -9072,13 +9076,13 @@ do
     if not h then return end
     SN.hunt = nil
     local function ms(x) return x and ("%+d"):format(math.floor((x - h.seen) * 1000 + 0.5)) or "-" end
-    Log(("hunt #%d x%d of %s cheap @<=%s | list +0, wheel %s | price check queued %s, sent %s, answered %s%s | confirm pressed %s, queued %s, sent %s, answered %s | %s%s | other messages: %s"):format(
+    Log((h.mode and ("[" .. h.mode .. "] ") or "") .. ("hunt #%d x%d of %s cheap @<=%s | list +0, wheel %s | price check queued %s, sent %s, answered %s%s | confirm pressed %s, queued %s, sent %s, answered %s | %s%s | other messages: %s"):format(
       h.n, h.ask or 0, tostring(h.cheap), tostring(h.lim), ms(h.run), ms(h.pQ), ms(h.pS), ms(h.pR), h.q and (" @" .. h.q) or "",
       ms(h.cRun), ms(h.cQ), ms(h.cS), ms(h.cR), out, v and (" " .. tostring(v)) or "", #h.intr > 0 and table.concat(h.intr, ", ") or "none"))
     DB.hunts = DB.hunts or {}
     local function r(x) return x and math.floor((x - h.seen) * 1000 + 0.5) or nil end
     table.insert(DB.hunts, { t = time(), n = h.n, ask = h.ask, cheap = h.cheap, lim = h.lim, run = r(h.run), pQ = r(h.pQ), pS = r(h.pS), pR = r(h.pR),
-      q = h.q, cRun = r(h.cRun), cQ = r(h.cQ), cS = r(h.cS), cR = r(h.cR), out = out, intr = #h.intr > 0 and table.concat(h.intr, ", ") or nil })
+      q = h.q, cRun = r(h.cRun), cQ = r(h.cQ), cS = r(h.cS), cR = r(h.cR), out = out, mode = h.mode or (SN.cyc and SN.cyc.mode), intr = #h.intr > 0 and table.concat(h.intr, ", ") or nil })
     while #DB.hunts > 2000 do table.remove(DB.hunts, 1) end
   end
   function SN.WhyNoBuy()
@@ -9212,7 +9216,7 @@ do
     return SN.huntT ~= nil or (ns.quotePending ~= nil and tracked[ns.quotePending.itemID] ~= nil) or (ns.quote ~= nil and tracked[ns.quote.itemID] ~= nil)
   end
   -- 0.50.3: the wheel is probing (ticked in the last 2 s): extra searches only steal the AH queue from the probes
-  function SN.Probing() local c = SN.Cfg(); return c.probe and SN.wst and SN.wst.lastTick and GetTime() - SN.wst.lastTick < 2 end
+  function SN.Probing() local c = SN.Cfg(); return c.probe and (not c.modeAB or (SN.cyc and SN.cyc.mode == "probe")) and SN.wst and SN.wst.lastTick and GetTime() - SN.wst.lastTick < 2 end
   function SN.Kick(id)
     if SN.Probing() then return end
     lastAuto = 0
@@ -9370,6 +9374,7 @@ do
       if a == "on" or a == "off" then c.probe = a == "on"
       elseif a == "n" and v and v >= 1 then c.probeN = math.floor(v); SN.pr = nil
       elseif a == "search" and v and v >= 0.5 then c.probeSearch = v
+      elseif a == "ab" then c.modeAB = b ~= "off"; P("snipe: probe/search A/B per bait " .. (c.modeAB and "ON" or "off"))
       elseif a == "qtest" then c.probe = true; SN.pr = SN.pr or {}; SN.pr.qtest = true; P("probe: next tick quotes 5 and the one after confirms 1")
       elseif a == "stats" then pcall(SN.ProbeSum, true)
       elseif a == "debug" then c.probeDebug = b ~= "off"
@@ -9712,7 +9717,7 @@ do
     local cy = SN.cyc
     if not cy then return end
     SN.cyc = nil
-    local rec = { at = time(), arm = cy.arm, sold = cy.soldAt and math.floor(cy.soldAt * 1000 + 0.5), dumpQ = cy.dumpQ or 0,
+    local rec = { at = time(), mode = cy.mode, arm = cy.arm, sold = cy.soldAt and math.floor(cy.soldAt * 1000 + 0.5), dumpQ = cy.dumpQ or 0,
                   dumpAt = cy.dumpAt and math.floor(cy.dumpAt * 1000 + 0.5), bought = cy.bought or 0, lost = cy.lost or 0,
                   dur = math.floor((GetTime() - cy.tG) * 10 + 0.5) / 10, buys = cy.buys or 0,
                   gap = cy.gap and math.floor(cy.gap * 100 + 0.5) / 100, q = cy.q,
@@ -9722,7 +9727,7 @@ do
     DB.cycles = DB.cycles or {}
     table.insert(DB.cycles, rec)
     while #DB.cycles > 3000 do table.remove(DB.cycles, 1) end
-    Log(("cycle #%d bait x%d @%s (%s under %s) arm %ss (max tick gap %.2fs): dur %.1fs, bait sold %s, dump %d units (first +%s ms), bought %d in %d buys, lost %d, market %s posts/min"):format(cy.n, cy.q or 1, tostring(cy.p), cy.base and cy.p and ("%.1f%%"):format(100 * (1 - cy.p / cy.base)) or "?", tostring(cy.base), tostring(cy.arm), cy.gap or 0, rec.dur,
+    Log(("cycle #%d [" .. tostring(cy.mode) .. "] bait x%d @%s (%s under %s) arm %ss (max tick gap %.2fs): dur %.1fs, bait sold %s, dump %d units (first +%s ms), bought %d in %d buys, lost %d, market %s posts/min"):format(cy.n, cy.q or 1, tostring(cy.p), cy.base and cy.p and ("%.1f%%"):format(100 * (1 - cy.p / cy.base)) or "?", tostring(cy.base), tostring(cy.arm), cy.gap or 0, rec.dur,
       rec.sold and (rec.sold .. " ms") or "no", rec.dumpQ, tostring(rec.dumpAt), rec.bought, rec.buys, rec.lost, tostring(rec.fpm or "?")) .. (cy.split and (", split %s %s/%s"):format(cy.split, tostring(cy.splitAsk), tostring(cy.splitOf)) or ""))
   end
   function SN.CycStart(id, p)
@@ -9733,7 +9738,8 @@ do
     SN.cycN = (SN.cycN or 0) + 1
     local ppm, upm = SN.FlowRate()
     local nb = SN.nextBait
-    SN.cyc = { n = SN.cycN, arm = arms[math.random(#arms)], tG = GetTime(), id = id, p = p, prevQ = nil, q = SN.lastBaitQ or 1, fpm = ppm, fupm = upm,
+    local mode = c.modeAB and (math.random(2) == 1 and "probe" or "search") or (c.probe and "probe" or "search")
+    SN.cyc = { n = SN.cycN, mode = mode, arm = arms[math.random(#arms)], tG = GetTime(), id = id, p = p, prevQ = nil, q = SN.lastBaitQ or 1, fpm = ppm, fupm = upm,
                disc = nb and nb.p == p and nb.d or nil, base = nb and nb.p == p and nb.b or SN.Baseline(id) }
     SN.lastBaitP = SN.lastBaitP or {}; SN.lastBaitP[id] = p
     SN.nextBait = nil   -- 0.55.2: next bait gets a fresh price
@@ -10245,6 +10251,7 @@ do
   function SN.Probe(now)
     local c = SN.Cfg()
     if not c.probe or not ns.ahOpen then return false end
+    if c.modeAB and not (SN.cyc and SN.cyc.mode == "probe") and not (SN.pr and (SN.pr.req or SN.pr.big)) then return false end
     if ns.quotePending or ns.quote or ns.pendingBuy or ns.pc then return false end
     if SN.holdUntil and now < SN.holdUntil then return false end
     local h = SN.Focus(); if not h then return false end
@@ -10314,6 +10321,13 @@ do
       end
       ns.quote = { itemID = q.itemID, qty = q.qty, unit = unit, total = total }
       ps.hit = ps.hit + 1; SN.lastDealT = GetTime()
+      -- 0.56.0: hunt record for the A/B: "seen" = when the dump was first noticed (this quote, or the probe that sized it)
+      pcall(SN.HuntStart, q.itemID, q.qty, q.maxUnit, nil)
+      if SN.hunt then
+        local qa = SN.HTP()
+        SN.hunt.mode = "probe-" .. tostring(q.probe); SN.hunt.seen = (q.probe == "req" and pr.detTP) or (qa - ms / 1000)
+        SN.hunt.run = SN.hunt.seen; SN.hunt.pS = qa - ms / 1000; SN.hunt.pR = qa; SN.hunt.q = unit; SN.hunt.qT = qa
+      end
       -- 0.51.0: every unit in the quote was a dumped one: the dump is bigger than we asked for. Ask 4x next time.
       local bpH = (c.bait and c.bait[q.itemID]) or q.maxUnit
       if unit <= bpH and q.qty >= 10 then pr.big = q.qty * 4 end
@@ -10349,7 +10363,7 @@ do
       local drop = pr.base - total
       if sig >= 300 and drop >= sig * 0.6 then
         local k = math.max(1, math.min(q.qty - 1, math.floor(drop / sig + 0.5)))
-        pr.req = k; ps.det = ps.det + 1; SN.lastDealT = GetTime()
+        pr.req = k; ps.det = ps.det + 1; SN.lastDealT = GetTime(); pr.detTP = SN.HTP() - ms / 1000
         Log(("probe: dump of ~%d units seen (total %d vs normal %d, %d per unit) in %d ms%s"):format(k, total, pr.base, math.floor(sig), ms, q.busy and " busy" or ""))
         pcall(SN.ProbeSum)
         return

@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.56.3"
+local VERSION = "0.56.4"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -9225,13 +9225,21 @@ do
   -- 0.50.3: the wheel is probing (ticked in the last 2 s): extra searches only steal the AH queue from the probes
   -- 0.56.2: inside the probe window (from our bait's sale or the last deal, c.probeWin s) no searches at all: each one
   -- blocks the AH for ~0.65 s that a price check or a confirm needs. Probes find the dumps there.
+  function SN.WinOpen()
+    local cy, c = SN.cyc, SN.Cfg()
+    if not cy then return false end
+    return GetTime() - math.max(cy.soldG or cy.tG or 0, SN.lastDealT or 0) <= (c.probeWin or 10)
+  end
   function SN.InProbeWin()
     local c = SN.Cfg()
     if not (c.probe and c.cycle) then return false end
     if c.modeAB and not (SN.cyc and SN.cyc.mode == "probe") then return false end
-    local cy = SN.cyc
-    if not (cy and cy.soldG) then return false end
-    return GetTime() - math.max(cy.soldG, SN.lastDealT or 0) <= (c.probeWin or 10)
+    if not SN.WinOpen() then return false end
+    -- 0.56.4: the window now covers almost all the time while cycling, so let one search through every
+    -- c.winSearch s (30) to keep the usual price, bait price and limit fresh
+    local st = ns.searchCache and ns.searchCache[SN.Focus().id]
+    if not (st and st.time) or GetTime() - st.time > (SN.Cfg().winSearch or 30) then return false end
+    return true
   end
   function SN.Probing() local c = SN.Cfg(); return c.probe and (not c.modeAB or (SN.cyc and SN.cyc.mode == "probe")) and SN.wst and SN.wst.lastTick and GetTime() - SN.wst.lastTick < 2 end
   function SN.Kick(id)
@@ -10270,12 +10278,6 @@ do
     local c = SN.Cfg()
     if not c.probe or not ns.ahOpen then return false end
     if c.modeAB and not (SN.cyc and SN.cyc.mode == "probe") and not (SN.pr and (SN.pr.req or SN.pr.big)) then return false end
-    -- 0.56.3: never while our own bait is listed (posted, not sold yet): a quote can include our own unit, and a
-    -- confirm that tries to buy it fails (15 Dec 16:57:24)
-    if c.cycle and SN.cyc and not SN.cyc.soldG then
-      if SN.pr and (SN.pr.req or SN.pr.big) then Log("probe: our bait is up, dropping the pending re-ask"); SN.pr.req, SN.pr.big = nil, nil end
-      return false
-    end
     if ns.quotePending or ns.quote or ns.pendingBuy or ns.pc then return false end
     if SN.holdUntil and now < SN.holdUntil then return false end
     local h = SN.Focus(); if not h then return false end
@@ -10284,12 +10286,10 @@ do
     if not pr or pr.id ~= h.id then pr = { id = h.id, qtest = pr and pr.qtest }; SN.pr = pr end
     -- 0.52.4: dumps come after OUR bait sells (19 of 22 within 6 s, 98% of the units): probe only from the sale
     -- until c.probeWin s after the sale or the last deal. Before that, and between windows, leave the AH queue free.
-    if c.cycle and not (pr.req or pr.big or pr.qtest) then
-      local cy = SN.cyc
-      if not cy or not cy.soldG then return false end
-      local quiet = math.max(cy.soldG, SN.lastDealT or 0)
-      if GetTime() - quiet > (c.probeWin or 8) then return false end
-    end
+    -- 0.56.4: the window starts when our bait is POSTED, not when it sells: 54 of 154 dumps (879 units) came
+    -- while our bait was still up. Our own units are not in a quote (16:52: 12 bought at our exact bait price
+    -- while it was listed), so probing then is safe.
+    if c.cycle and not (pr.req or pr.big or pr.qtest) and not SN.WinOpen() then return false end
     local kind, n = "probe", c.probeN or 50
     if pr.qtest then kind, n = "qtest", 5; pr.qtest = nil
     elseif pr.big then kind, n = "big", pr.big; pr.big = nil
@@ -10331,10 +10331,6 @@ do
     SN.probeAnsT = GetTime()
     if c.probeDebug then Log(("probe %s answer: %d units, total %s, unit %s, %d ms"):format(q.probe, q.qty, tostring(total), tostring(unit), ms)) end
     if not unit or not total then pcall(C_AuctionHouse.CancelCommoditiesPurchase) return end
-    if c.cycle and SN.cyc and not SN.cyc.soldG and q.probe ~= "qtest" then
-      Log(("probe %s answer ignored: our bait went up meanwhile (%d x%d)"):format(q.probe, unit, q.qty))
-      return
-    end
     if q.probe == "qtest" then
       pr.qq = { itemID = q.itemID, qty = q.qty, unit = unit, total = total }
       Log(("qtest: quote %d units for %d (%d each) in %d ms; next tick confirms 1"):format(q.qty, total, unit, ms))

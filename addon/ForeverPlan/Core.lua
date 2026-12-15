@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.55.7"
+local VERSION = "0.55.8"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -12643,3 +12643,85 @@ SlashCmdList.FOREVERPLAN = function(msg)
     P("/fp [show|hide] [plan|sweep|rep] | scan | next | sweep | rep | skip | reset | graph | status | autoscan on|off")
   end
 end
+
+
+-- 0.55.8 quote test (/fpq): two buttons, each a real click (the game wants a key press or click for both calls).
+-- 1 = price check for 100 Dreamfoil, 2 = confirm only 1 unit. Answers whether a confirm may buy fewer units
+-- than the price check asked for. Gold spent between the confirm and the result tells how many units were bought.
+;(function()
+  local ID, ASK, BUY = 13463, 100, 1
+  local f, st, T = nil, nil, {}
+  local function TP() return GetTimePreciseSec and GetTimePreciseSec() or GetTime() end
+  local function Say(s)
+    local ms = T.t0 and math.floor((TP() - T.t0) * 1000 + 0.5) or 0
+    local line = ("+%d ms  %s"):format(ms, s)
+    Log("qtest: " .. line); P("qtest: " .. line)
+    T.lines = T.lines or {}; table.insert(T.lines, line); while #T.lines > 7 do table.remove(T.lines, 1) end
+    if st then st:SetText(table.concat(T.lines, "\n")) end
+  end
+  local function G(c) return c and ("%.4fg"):format(c / 10000) or "?" end
+  local ev = CreateFrame("Frame")
+  for _, e in ipairs({ "COMMODITY_PRICE_UPDATED", "COMMODITY_PRICE_UNAVAILABLE", "COMMODITY_PURCHASE_SUCCEEDED",
+    "COMMODITY_PURCHASE_FAILED", "AUCTION_HOUSE_SHOW_ERROR", "UI_ERROR_MESSAGE", "AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED",
+    "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT", "AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED", "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" }) do
+    pcall(ev.RegisterEvent, ev, e)
+  end
+  ev:SetScript("OnEvent", function(_, e, a1, a2)
+    if not T.on or TP() - (T.last or 0) > 15 then return end
+    if e == "COMMODITY_PRICE_UPDATED" then
+      T.unit, T.total = a1, a2
+      local left = C_AuctionHouse.GetQuoteDurationRemaining and C_AuctionHouse.GetQuoteDurationRemaining()
+      Say(("QUOTE x%d: unit %s, total %s, quote valid %s s"):format(ASK, G(a1), G(a2), tostring(left)))
+    elseif e == "COMMODITY_PURCHASE_SUCCEEDED" then
+      local spent = (T.money or 0) - GetMoney()
+      Say(("PURCHASE SUCCEEDED, gold spent so far %s"):format(G(spent)))
+      C_Timer.After(1.5, function()
+        local sp = (T.money or 0) - GetMoney()
+        local n = (T.unit and T.unit > 0) and sp / T.unit or 0
+        Say(("after 1.5 s: spent %s = about %.1f units at the quoted %s"):format(G(sp), n, G(T.unit)))
+      end)
+    elseif e == "COMMODITY_PURCHASE_FAILED" or e == "COMMODITY_PRICE_UNAVAILABLE" then Say(e)
+    elseif e == "AUCTION_HOUSE_SHOW_ERROR" or e == "UI_ERROR_MESSAGE" then Say(("%s %s %s"):format(e, tostring(a1), tostring(a2)))
+    else Say(e:gsub("AUCTION_HOUSE_THROTTLED_", "")) end
+  end)
+  local function Btn(parent, text, x, y, w, fn)
+    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    b:SetSize(w, 26); b:SetPoint("TOPLEFT", x, y); b:SetText(text); b:SetScript("OnClick", fn)
+    return b
+  end
+  local function Make()
+    local ok, fr = pcall(CreateFrame, "Frame", "ForeverPlanQTest", UIParent, "BasicFrameTemplateWithInset")
+    if not ok then fr = CreateFrame("Frame", "ForeverPlanQTest", UIParent) end
+    f = fr
+    f:SetSize(420, 220); f:SetPoint("CENTER", 0, 120); f:SetFrameStrata("DIALOG")
+    f:SetMovable(true); f:EnableMouse(true); f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", f.StartMoving); f:SetScript("OnDragStop", f.StopMovingOrSizing)
+    if not ok then local bg = f:CreateTexture(nil, "BACKGROUND"); bg:SetAllPoints(); bg:SetColorTexture(0, 0, 0, 0.85) end
+    local t = f:CreateFontString(nil, "OVERLAY", "GameFontNormal"); t:SetPoint("TOP", 0, -6)
+    t:SetText(("Quote test: price check x%d, then confirm x%d"):format(ASK, BUY))
+    Btn(f, ("1. Price check x%d"):format(ASK), 14, -32, 190, function()
+      if not ns.ahOpen then Say("open the auction house first") return end
+      T = { on = true, t0 = TP(), last = TP(), money = GetMoney() }
+      local okS, err = pcall(C_AuctionHouse.StartCommoditiesPurchase, ID, ASK)
+      Say(okS and ("price check sent: Dreamfoil x%d"):format(ASK) or ("price check error: " .. tostring(err)))
+    end)
+    Btn(f, ("2. Confirm x%d"):format(BUY), 214, -32, 190, function()
+      if not T.on then Say("press 1 first") return end
+      T.last = TP(); T.money = GetMoney()
+      local okC, err = pcall(C_AuctionHouse.ConfirmCommoditiesPurchase, ID, BUY)
+      Say(okC and ("confirm sent: x%d (quote was for x%d)"):format(BUY, ASK) or ("confirm error: " .. tostring(err)))
+    end)
+    Btn(f, "Cancel quote", 14, -186, 120, function()
+      pcall(C_AuctionHouse.CancelCommoditiesPurchase); Say("quote cancelled")
+    end)
+    Btn(f, "Close", 284, -186, 120, function() f:Hide() end)
+    st = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    st:SetPoint("TOPLEFT", 16, -66); st:SetWidth(390); st:SetJustifyH("LEFT")
+    st:SetText("Open the AH, stop Snipe, then press 1 and, once the quote shows, press 2.")
+  end
+  SLASH_FOREVERPLANQTEST1 = "/fpq"
+  SlashCmdList.FOREVERPLANQTEST = function()
+    if not f then Make() end
+    f:Show()
+  end
+end)()

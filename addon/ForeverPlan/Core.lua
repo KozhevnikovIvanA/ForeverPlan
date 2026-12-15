@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.56.4"
+local VERSION = "0.56.5"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -4661,6 +4661,61 @@ function ns.PackForSave()
   end
   DB.gearScan = nil
   while #DB.log > 2000 do table.remove(DB.log, 1) end
+  -- 0.56.5: on 15 Dec the file passed the limit again (44.7 MB; the snipe tapes, raw AH log and the seller
+  -- book added ~100k+ different values) and the game started ForeverPlan with an EMPTY database. Now: every tape
+  -- is saved as ONE string (one value instead of thousands), then the different values are counted and the
+  -- seller book is trimmed until the file is safely under the limit. ns.UnpackTapes restores the tapes at login.
+  for _, k in ipairs(ns.TAPES) do
+    local T = DB[k]
+    if type(T) == "table" then
+      local out = {}
+      for i = 1, #T do out[i] = tostring(T[i]) end
+      DB["_pk_" .. k] = table.concat(out, "\1")
+      DB[k] = nil
+    end
+  end
+  local function Count()
+    local seen, n = {}, 0
+    local function walk(t, depth)
+      if depth > 12 then return end
+      for k, v in pairs(t) do
+        if (type(k) == "string" or type(k) == "number") and not seen[k] then seen[k] = true; n = n + 1 end
+        if type(v) == "table" then walk(v, depth + 1)
+        elseif (type(v) == "string" or type(v) == "number") and not seen[v] then seen[v] = true; n = n + 1 end
+      end
+    end
+    walk(DB, 0)
+    return n
+  end
+  local n0 = Count()
+  local n, cut = n0, nil
+  for _, days in ipairs({ 7, 3, 1, 0 }) do
+    if n <= (ns.SAVE_BUDGET or 180000) then break end
+    local now, keep = time(), {}
+    for nm, sl in pairs(DB.sellers or {}) do
+      if days > 0 and type(sl) == "table" and (sl.last or 0) >= now - days * 86400 then keep[nm] = sl end
+    end
+    DB.sellers = keep; cut = days
+    n = Count()
+  end
+  DB.packStat = { t = time(), before = n0, after = n, sellersKeptDays = cut, budget = ns.SAVE_BUDGET or 180000, limit = 262143 }
+end
+-- 0.56.5: the tapes packed at logout (see PackForSave), restored at login
+ns.TAPES = { "thr", "ticks", "flowTape", "whyTape", "wheelTape", "raw", "log" }
+ns.SAVE_BUDGET = 180000
+function ns.UnpackTapes()
+  for _, k in ipairs(ns.TAPES) do
+    local s = DB["_pk_" .. k]
+    if type(s) == "string" then
+      local t = {}
+      for rec in (s .. "\1"):gmatch("(.-)\1") do
+        if k == "ticks" then t[#t + 1] = tonumber(rec) else t[#t + 1] = rec end
+      end
+      if type(DB[k]) == "table" then for _, x in ipairs(DB[k]) do t[#t + 1] = x end end
+      DB[k] = t
+      DB["_pk_" .. k] = nil
+    end
+  end
 end
 
 ---------------------------------------------------------------- events
@@ -4687,6 +4742,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
     if a1 ~= ADDON then return end
     ForeverPlanDB = ForeverPlanDB or {}
     DB = ForeverPlanDB
+    pcall(ns.UnpackTapes)
     -- unpack the price history packed at logout (see PackForSave)
     for _, byItem in pairs(DB.hist or {}) do
       for id, v in pairs(byItem) do
@@ -8653,6 +8709,16 @@ do
     -- 0.56.3: a probe quote whose AVERAGE is <= 85% of the usual price is confirmed at once, even if it mixes dumped
     -- and market units (15 Dec: 3 of 4 lost dumps were mixed quotes we re-sized instead, ~1.2 s too late)
     if not c.v0563 then c.v0563 = true; c.mixAvg = 0.85 end
+    -- 0.56.5: the 15 Dec database loss reset these to defaults: bait cycle on, market gate off, bait 19% (+-1.5%)
+    -- under the usual price, no cancel, Dreamfoil focus, 1000 target, 0.52 ceiling
+    if not c.v0565 then
+      c.v0565 = true
+      if c.cycle == nil then c.cycle = true end
+      c.gate = false; c.baitDisc = 0.19; c.baitVar = 0.015; c.cancelMs = c.cancelMs or 0
+      c.focus = c.focus or 13463
+      c.target = c.target or {}; if not c.target[13463] then c.target[13463] = 1000 end
+      c.caps = c.caps or {}; if not c.caps[13463] then c.caps[13463] = 5200 end
+    end
     return c
   end
   -- 0.53.0: Snipe events in the chat window, with a millisecond clock, so you can watch each race as it happens

@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.57.5"
+local VERSION = "0.58.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -9683,20 +9683,27 @@ do
   if f.SetBackdropColor then f:SetBackdropColor(0.02, 0.05, 0.06, 0.92) end
   w.doBtn:SetSize(290, 28)
   local function G(c) return ("%.2fg"):format((c or 0) / 10000) end   -- copper -> "0.54g"
+  -- 0.58.0: every widget goes into a group (SN.UIG) so the clean layout can hide unused rows and move the rest up
+  SN.UIW, SN.UIG = { main = {} }, "main"
+  function SN.Reg(wd)
+    local g = SN.UIW[SN.UIG]; if not g then g = {}; SN.UIW[SN.UIG] = g end
+    g[#g + 1] = { w = wd, pt = { wd:GetPoint(1) } }
+    return wd
+  end
   local function Txt(t, x, y, font, width, just)
     local l = f:CreateFontString(nil, "OVERLAY", font or "GameFontNormalSmall")
-    l:SetPoint("TOPLEFT", x, y); l:SetText(t or "")
+    l:SetPoint("TOPLEFT", x, y); l:SetText(t or ""); SN.Reg(l)
     if width then l:SetWidth(width); l:SetJustifyH(just or "LEFT") end
     return l
   end
   local function Line(y)
     local t = f:CreateTexture(nil, "ARTWORK"); t:SetColorTexture(1, 0.82, 0, 0.18); t:SetHeight(1)
-    t:SetPoint("TOPLEFT", 10, y); t:SetPoint("RIGHT", -10, 0)
+    t:SetPoint("TOPLEFT", 10, y); t:SetPoint("RIGHT", -10, 0); SN.Reg(t)
   end
   local boxes = {}
   local function Box(x, y, wd, get, set)
     local e = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
-    e:SetSize(wd, 18); e:SetPoint("TOPLEFT", x, y); e:SetAutoFocus(false)
+    e:SetSize(wd, 18); e:SetPoint("TOPLEFT", x, y); e:SetAutoFocus(false); SN.Reg(e)
     local function show() if not e:HasFocus() then e:SetText(get()) end end
     e:SetScript("OnEnterPressed", function() set(e:GetText()); e:ClearFocus(); e:SetText(get()); ns.Refresh() end)
     e:SetScript("OnEditFocusLost", function() set(e:GetText()); e:SetText(get()); ns.Refresh() end)
@@ -9715,7 +9722,7 @@ do
   end
   local function Check(x, y, label, get, set)
     local cb = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate")
-    cb:SetSize(22, 22); cb:SetPoint("TOPLEFT", x, y + 3)
+    cb:SetSize(22, 22); cb:SetPoint("TOPLEFT", x, y + 3); SN.Reg(cb)
     Txt(label, x + 22, y)
     cb:SetScript("OnClick", function(self) set(self:GetChecked() and true or false); ns.Refresh() end)
     boxes[#boxes + 1] = function() cb:SetChecked(get() and true or false) end
@@ -9741,7 +9748,8 @@ do
   local hold = Txt("", 10, -94, "GameFontHighlightSmall", 410)
   Line(-110)
 
-  -- the price list from the last search
+  -- the price list from the last search (0.58.0: shown in the full layout only; the clean one shows live stats here)
+  SN.UIG = "list"
   local LX = { 14, 110, 190, 270 }
   Txt("Price", LX[1], -116, "GameFontDisableSmall")
   Txt("Units", LX[2], -116, "GameFontDisableSmall", 60, "RIGHT")
@@ -9756,6 +9764,7 @@ do
                c = Txt("", LX[3], y, "GameFontHighlightSmall", 60, "RIGHT"),
                n = Txt("", LX[4], y, "GameFontHighlightSmall", 140, "LEFT") }
   end
+  SN.UIG = "main"
   Line(-238)
 
   -- settings for this herb, then for the whole window
@@ -9765,6 +9774,7 @@ do
   Txt("Ceiling", 108, yS); Box(152, yS + 2, 48, function() return ("%.2f"):format(SN.Cap(SN.Focus()) / 10000) end,
     function(t) local v = ParseG(t); if v then SN.Cfg().caps[SN.Focus().id] = v end end)
   Txt("g", 202, yS)
+  SN.UIG = "adv"
   Check(222, yS, "Leave 1 up as bait", function() return SN.Leave(SN.Focus()) end, function(v) SN.Cfg().leave[SN.Focus().id] = v end)
   local yG = -270
   Txt("Buy", 10, yG); Box(36, yG + 2, 26, function() return tostring(math.floor(SN.Cfg().disc * 100 + 0.5)) end,
@@ -9786,12 +9796,13 @@ do
   -- 0.45.0: place your own bait: post 1 unit of this herb at a price you type (below your ceiling) to pull
   -- undercutters under your buy limit. Snipe never buys your own units (it only counts other sellers').
   local yP = -318
+  SN.UIG = "bait"
   Txt("Bait price", 10, yP)
   Box(72, yP + 2, 56, function() local b = SN.Cfg().bait; local v = b and b[SN.Focus().id]; return v and ("%.4f"):format(v / 10000) or "" end,
     function(t) local c = SN.Cfg(); c.bait = c.bait or {}; c.bait[SN.Focus().id] = ParseG(t) end)
   Txt("g", 130, yP)
   local bb = CreateFrame("Button", "ForeverPlanSnipeBaitButton", f, "UIPanelButtonTemplate")
-  bb:SetSize(270, 20); bb:SetPoint("TOPLEFT", 144, yP + 4)
+  bb:SetSize(270, 20); bb:SetPoint("TOPLEFT", 144, yP + 4); SN.Reg(bb); SN.UIG = "main"
   -- 0.46.1: after a bait post the button turns into "Cancel bait" for 15 s (or until the bait sells). The bait is seen
   -- by the sellers' bots, then pulled before the buyer bot takes it; only the 5c deposit is lost. Right-click = back.
   -- 0.57.3: the client only sends a cancel for an auction in its owned list (CanCancelAuction true). If the list hasn't
@@ -10437,6 +10448,7 @@ do
   end
   -- 0.46.0: bait ladder: 1 unit per rung, from a start price down by a step %, one key press per rung
   local yL = -342
+  SN.UIG = "adv"
   Txt("Ladder", 10, yL)
   Box(52, yL + 2, 50, function() local l = SN.Cfg().ladder; local v = l and l.start and l.start[SN.Focus().id]; return v and ("%.4f"):format(v / 10000) or "" end,
     function(t) local c = SN.Cfg(); c.ladder = c.ladder or {}; c.ladder.start = c.ladder.start or {}; c.ladder.start[SN.Focus().id] = ParseG(t); SN.lad = nil end)
@@ -10447,7 +10459,7 @@ do
   Box(168, yL + 2, 20, function() local l = SN.Cfg().ladder; return tostring((l and l.n) or 4) end,
     function(t) local v = tonumber(t); local c = SN.Cfg(); c.ladder = c.ladder or {}; if v and v >= 1 and v <= 10 then c.ladder.n = math.floor(v) end; SN.lad = nil end)
   local lb = CreateFrame("Button", "ForeverPlanSnipeLadderButton", f, "UIPanelButtonTemplate")
-  lb:SetSize(222, 20); lb:SetPoint("TOPLEFT", 194, yL + 4)
+  lb:SetSize(222, 20); lb:SetPoint("TOPLEFT", 194, yL + 4); SN.Reg(lb); SN.UIG = "main"
   SN.ladBtn = lb
   local function LadderPrices()
     local h, c = SN.Focus(), SN.Cfg()
@@ -10499,7 +10511,9 @@ do
   -- 0.46.7: wheel mode. While the AH and the Snipe window are open, every mouse-wheel tick is a real key press that
   -- the addon spends on whatever is next: Confirm a quote at or under your max, else Buy a deal (price check), else
   -- nothing (searching runs on its own). Scroll over the game world, not over a scrolling list.
+  SN.UIG = "wheel"
   Check(330, yB, "Wheel", function() return SN.Cfg().wheel == true end, function(v) SN.Cfg().wheel = v; SN.WheelSync() end)
+  SN.UIG = "main"
   local wb = CreateFrame("Button", "ForeverPlanSnipeWheel", UIParent)
   wb:RegisterForClicks("AnyUp", "AnyDown")
   SN.wst = { ticks = 0, buy = 0, confirm = 0, idle = 0 }
@@ -10976,17 +10990,94 @@ do
   end
   -- 0.54.0: bait size and the market-speed gauge
   local yM = -366
+  SN.UIG = "adv"
   Txt("Bait size", 10, yM)
   Box(64, yM + 2, 26, function() return tostring(SN.Cfg().baitQ or 1) end,
     function(t) local v = tonumber(t); local c = SN.Cfg(); if v and v >= 1 and v <= 50 then c.baitQ = math.floor(v); c.baitQs = nil end end)
   local mkt = Txt("", 100, yM, "GameFontHighlightSmall", 230)
   Check(336, yM, "Gate", function() return SN.Cfg().gate ~= false end, function(v) SN.Cfg().gate = v end)
+  SN.UIG = "main"
   SN.mktTxt = mkt
   f:SetHeight(458)
   w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 10, -388); w.body:SetPoint("RIGHT", -8, 0); w.body:SetHeight(30)
 
+  -- 0.58.0: live stats over the last 30 baits (where the price list sits in the full layout), and a More/Less toggle
+  SN.UIG = "stats"
+  SN.statT = {}
+  ;(function() for i = 1, 8 do SN.statT[i] = Txt("", 14, -116 - (i - 1) * 15, i == 1 and "GameFontNormalSmall" or "GameFontHighlightSmall", 404) end end)()
+  SN.UIG = "main"
+  SN.tgl = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+  SN.tgl:SetSize(86, 20); SN.tgl:SetPoint("TOPLEFT", 334, -25)
+  SN.tgl:SetScript("OnClick", function() local c = SN.Cfg(); c.uiAdv = not c.uiAdv; SN.Layout(); ns.Refresh() end)
+  function SN.Layout()
+    local adv = SN.Cfg().uiAdv == true
+    local function vis(g, on) for _, r in ipairs(SN.UIW[g] or {}) do if on then r.w:Show() else r.w:Hide() end end end
+    local function move(g, dx, dy) for _, r in ipairs(SN.UIW[g] or {}) do local p = r.pt; r.w:ClearAllPoints(); r.w:SetPoint(p[1], p[2], p[3], (p[4] or 0) + dx, (p[5] or 0) + dy) end end
+    vis("list", adv); vis("adv", adv); vis("stats", not adv)
+    if adv then move("bait", 0, 0); move("wheel", 0, 0) else move("bait", 0, 48); move("wheel", -108, 48) end
+    w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 10, adv and -388 or -294); w.body:SetPoint("RIGHT", -8, 0); w.body:SetHeight(30)
+    f:SetHeight(adv and 458 or 364)
+    SN.tgl:SetText(adv and "Less" or "More")
+  end
+  pcall(SN.Layout)
+  -- last 30 baits: cycle i covers [at - dur, at] (at = when it ended, i.e. when the next bait went up)
+  function SN.Stats()
+    local now = GetTime()
+    if SN.statC and now - SN.statC.t < 1 then return SN.statC.L end
+    local C = DB.cycles or {}
+    local list = {}
+    for i = #C, 1, -1 do local r = C[i]; if r.p and r.dur then list[#list + 1] = r end; if #list >= 30 then break end end
+    local L = {}
+    local n = #list
+    if n == 0 then L[1] = "Live stats: no baits yet (they show after the first bait cycle)"; SN.statC = { t = now, L = L } return L end
+    local t0 = list[n].at - list[n].dur
+    local H, S = DB.hunts or {}, DB.snipeLog or {}
+    local dumpB, races, won, units, cost, gain, bcost, sold = 0, 0, 0, 0, 0, 0, 0, {}
+    local last = {}
+    for _, r in ipairs(list) do
+      local a, b = r.at - r.dur, r.at
+      local any = (r.bought or 0) > 0
+      for j = #H, 1, -1 do local h = H[j]; if h.t < t0 - 5 then break end
+        if h.t >= a and h.t < b then any = true; races = races + 1; if h.out == "BOUGHT" then won = won + 1 end
+          if #last < 4 then last[#last + 1] = ("%s x%s %s"):format(date("%H:%M", h.t), tostring(h.ask or "?"), h.out == "BOUGHT" and "|cff33ff33won|r" or "|cffff5555lost|r") end end
+      end
+      if any then dumpB = dumpB + 1 end
+      local v = SN.Resale(r.base or 7700)
+      if type(r.sold) == "number" then bcost = bcost + (v - 0.95 * r.p); sold[#sold + 1] = r.sold else bcost = bcost + 5 end
+    end
+    for j = #S, 1, -1 do local x = S[j]; if x.t < t0 - 5 then break end
+      if x.t >= t0 then units = units + x.q; cost = cost + x.c; gain = gain + SN.Resale(x.base or 7700) * x.q end end
+    table.sort(sold)
+    local net = gain - cost - bcost
+    local dr, wr = dumpB / n, races > 0 and won / races or nil
+    local verdict
+    if n < 10 then verdict = "|cffaaaaaawarming up (" .. n .. " baits)|r"
+    elseif dumpB <= math.floor(n * 0.1 + 0.5) then verdict = "|cffff5555QUIET market: few dumps - stop baiting|r"
+    elseif wr and races >= 5 and wr < 0.4 then verdict = "|cffff5555OUTPACED: another buyer wins - stop|r"
+    elseif dr >= 0.15 and (not wr or wr >= 0.5) and net >= 0 then verdict = "|cff33ff33GOOD market: keep baiting|r"
+    else verdict = "|cffffd100so-so: watch the next baits|r" end
+    L[1] = ("Last %d baits:  %s"):format(n, verdict)
+    L[2] = ("Dumps after %d of %d baits (%d%%)   races won %d of %d%s"):format(dumpB, n, math.floor(100 * dr + 0.5), won, races, wr and (" (%d%%)"):format(math.floor(100 * wr + 0.5)) or "")
+    L[3] = ("Bought %d units%s   bait cost %s"):format(units, units > 0 and (" @ %s avg"):format(G(cost / units)) or "", G(bcost))
+    L[4] = ("Real net %s%s (%s%s per bait)   baits sell in %s"):format(net >= 0 and "|cff33ff33+" or "|cffff5555-", G(math.abs(net)), net >= 0 and "+" or "-", G(math.abs(net) / n) .. "|r",
+      #sold > 0 and ("%.1f s"):format(sold[math.ceil(#sold / 2)] / 1000) or "-")
+    -- this round: cycles back to the first 15-min gap
+    local rn, rt0, rnet = 0, nil, 0
+    for i = #C, 1, -1 do local r = C[i]; if r.p and r.dur then if rt0 and rt0 - r.at > 900 then break end; rn = rn + 1; rt0 = r.at - r.dur
+      local v = SN.Resale(r.base or 7700); rnet = rnet - ((type(r.sold) == "number") and (v - 0.95 * r.p) or 5) end end
+    local ru = 0
+    if rt0 then for j = #S, 1, -1 do local x = S[j]; if x.t < rt0 then break end; ru = ru + x.q; rnet = rnet + SN.Resale(x.base or 7700) * x.q - x.c end end
+    L[5] = ("This round: %d baits since %s, %d units, real net %s%s|r"):format(rn, rt0 and date("%H:%M", rt0) or "-", ru, rnet >= 0 and "|cff33ff33+" or "|cffff5555-", G(math.abs(rnet)))
+    L[6] = #last > 0 and ("Last races: " .. table.concat(last, ", ")) or "Last races: none yet"
+    L[7] = "|cff888888Stop when 3 or fewer of 30 baits draw a dump, or under 40% of races are won.|r"
+    L[8] = "|cff888888Real net = units at resale (97% of usual, minus 5% cut) - price paid - bait losses.|r"
+    SN.statC = { t = now, L = L }
+    return L
+  end
+
   function SN.Fill()
     local c, h = SN.Cfg(), SN.Focus()
+    if SN.statT and SN.Cfg().uiAdv ~= true then local okS, L = pcall(SN.Stats); for i = 1, 8 do SN.statT[i]:SetText(okS and L[i] or (i == 1 and ("stats error: " .. tostring(L)) or "")) end end
     if SN.mktTxt then local okT, t = pcall(SN.FlowText); SN.mktTxt:SetText(okT and t or "") end
     if SN.UpdateBait then pcall(SN.UpdateBait) end
     if SN.UpdateLadder then pcall(SN.UpdateLadder) end

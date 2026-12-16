@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.57.3"
+local VERSION = "0.57.4"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -9795,7 +9795,10 @@ do
   function SN.CanCxl(cb)
     local ok, can = pcall(C_AuctionHouse.CanCancelAuction, cb.aid)
     if ok and can then return true end
-    if GetTime() - (cb.qT or 0) > 1.0 then pcall(SN.QueryOwn); cb.qT = GetTime(); Log(("snipe: bait %d @%d not in owned list yet, asked again"):format(cb.id, cb.p)) end
+    local rdy = not (C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady())
+    if rdy and GetTime() - (cb.qT or 0) > 1.0 then
+      pcall(SN.QueryOwn); Log(("snipe: bait %d @%d owned-list query %s (%.1fs after the post)"):format(cb.id, cb.p, (cb.qT or 0) > 0 and "again" or "sent", GetTime() - cb.t)); cb.qT = GetTime()
+    end
     return false
   end
   function SN.CbActive()
@@ -10167,9 +10170,9 @@ do
       if SN.cyc and SN.cyc.cxl == nil and GetTime() - SN.cyc.tG < 3 then SN.cyc.cxl = SN.cxlMode; SN.cxlMode = nil end
     end
     if isBait and wantCxl then
-      SN.cb = { id = id, p = p, t = GetTime(), money = GetMoney() }
-      -- 0.57.3: ask for the owned list now (queued behind the post): a cancel only goes out once the auction is in it
-      pcall(SN.QueryOwn); SN.cb.qT = GetTime()
+      -- 0.57.4: the owned-list query is NOT sent here: when the post is still queued it replaces the post (the client
+      -- queue holds one message) and the post is dropped. SN.CanCxl asks on the first wheel tick after the AH created it.
+      SN.cb = { id = id, p = p, t = GetTime(), money = GetMoney(), qT = 0 }
     end
     for _, d in ipairs({ 4, 6, 8 }) do
       C_Timer.After(d, function()

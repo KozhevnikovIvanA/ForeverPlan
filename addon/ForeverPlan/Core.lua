@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.57.2"
+local VERSION = "0.57.3"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8794,6 +8794,10 @@ do
     -- 0.57.1: cancel test: every other bait is cancelled 1.0 s after the AH created it (dumps come ~5 s after the post,
     -- whether or not the bait sold): does a cancelled bait still draw dumps, for ~0.05g instead of ~0.35g a bait?
     if not c.v0571 then c.v0571 = true; c.cancelAB = true; c.cancelMs = 1000 end
+    -- 0.57.3: /fpc test 16 Dec 16:2x: the client ignores CancelAuction (no message sent, canCancel false) until the
+    -- auction is in its owned list. Post + owned-list query at once -> cancel possible ~0.9 s after the press, cancelled
+    -- ~1.9 s after it. So: query right after the post, cancel as soon as canCancel says yes (no extra wait)
+    if not c.v0573 then c.v0573 = true; c.cancelMs = 0 end
     if not c.v0569 then c.v0569 = true; c.baitFix = c.baitFix or 4100; c.baitFixVar = c.baitFixVar or 100; c.hitFrac = nil; SN.nextBait = nil end
     if not c.v0565 then
       c.v0565 = true
@@ -9786,6 +9790,14 @@ do
   bb:SetSize(270, 20); bb:SetPoint("TOPLEFT", 144, yP + 4)
   -- 0.46.1: after a bait post the button turns into "Cancel bait" for 15 s (or until the bait sells). The bait is seen
   -- by the sellers' bots, then pulled before the buyer bot takes it; only the 5c deposit is lost. Right-click = back.
+  -- 0.57.3: the client only sends a cancel for an auction in its owned list (CanCancelAuction true). If the list hasn't
+  -- caught up 1 s after the last query, ask again. A cancel may be queued while the AH is busy (probes are paused then).
+  function SN.CanCxl(cb)
+    local ok, can = pcall(C_AuctionHouse.CanCancelAuction, cb.aid)
+    if ok and can then return true end
+    if GetTime() - (cb.qT or 0) > 1.0 then pcall(SN.QueryOwn); cb.qT = GetTime(); Log(("snipe: bait %d @%d not in owned list yet, asked again"):format(cb.id, cb.p)) end
+    return false
+  end
   function SN.CbActive()
     local cb = SN.cb
     if cb and cb.sent and cb.sentT and GetTime() - cb.sentT > (SN.Cfg().retry or 0.7) and not cb.done then
@@ -10154,7 +10166,11 @@ do
       SN.cxlMode = wantCxl and "cancel" or "keep"
       if SN.cyc and SN.cyc.cxl == nil and GetTime() - SN.cyc.tG < 3 then SN.cyc.cxl = SN.cxlMode; SN.cxlMode = nil end
     end
-    if isBait and wantCxl then SN.cb = { id = id, p = p, t = GetTime(), money = GetMoney() } end
+    if isBait and wantCxl then
+      SN.cb = { id = id, p = p, t = GetTime(), money = GetMoney() }
+      -- 0.57.3: ask for the owned list now (queued behind the post): a cancel only goes out once the auction is in it
+      pcall(SN.QueryOwn); SN.cb.qT = GetTime()
+    end
     for _, d in ipairs({ 4, 6, 8 }) do
       C_Timer.After(d, function()
         if not ns.ahOpen or ns.quotePending or ns.pendingBuy or ns.postConfirm or SN.huntT or SN.Probing() then return end
@@ -10710,8 +10726,7 @@ do
       local cb = SN.cb
       local act
       if st == "confirm" then act = "confirm post"
-      elseif st == "cancel" and cb and cb.aidT and (GetTime() - cb.aidT) * 1000 >= (c.cancelMs or 300)
-             and not (C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady()) then act = "cancel"
+      elseif st == "cancel" and cb and cb.aidT and (GetTime() - cb.aidT) * 1000 >= (c.cancelMs or 300) and SN.CanCxl(cb) then act = "cancel"
       elseif st == "post" and not ns.quotePending and not ns.pendingBuy and not SN.HuntOn() and SN.CycReady() and SN.FlowOK() then act = "post" end
       if act then
         ws.last = now

@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.57.0"
+local VERSION = "0.57.1"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8791,6 +8791,9 @@ do
     if not c.v0568 then c.v0568 = true; c.probeN = 30; c.resaleK = 0.97; c.minMargin = 500; SN.pr = nil end
     -- 0.56.9: 0.41 again: 16 Dec 00:12-00:32 at 0.41 made +26.3g real over 86 baits (0.31g/bait, 59% of races won):
     -- the 27% at 20:20 was a fast competitor, not the price. The hit share is now worked out from the bait price
+    -- 0.57.1: cancel test: every other bait is cancelled 1.0 s after the AH created it (dumps come ~5 s after the post,
+    -- whether or not the bait sold): does a cancelled bait still draw dumps, for ~0.05g instead of ~0.35g a bait?
+    if not c.v0571 then c.v0571 = true; c.cancelAB = true; c.cancelMs = 1000 end
     if not c.v0569 then c.v0569 = true; c.baitFix = c.baitFix or 4100; c.baitFixVar = c.baitFixVar or 100; c.hitFrac = nil; SN.nextBait = nil end
     if not c.v0565 then
       c.v0565 = true
@@ -9924,7 +9927,8 @@ do
                   gap = cy.gap and math.floor(cy.gap * 100 + 0.5) / 100, q = cy.q,
                   fpm = cy.fpm and math.floor(cy.fpm * 10 + 0.5) / 10, fupm = cy.fupm and math.floor(cy.fupm + 0.5),
                   p = cy.p, base = cy.base, disc = cy.disc and math.floor(cy.disc * 1000 + 0.5) / 1000,
-                  split = cy.split, splitAsk = cy.splitAsk, splitOf = cy.splitOf }
+                  split = cy.split, splitAsk = cy.splitAsk, splitOf = cy.splitOf,
+                  cxl = cy.cxl, cxlRes = cy.cxlRes, cxlMs = cy.cxlMs, cxlTries = cy.cxlTries, cxlErr = cy.cxlErr }
     DB.cycles = DB.cycles or {}
     table.insert(DB.cycles, rec)
     while #DB.cycles > 3000 do table.remove(DB.cycles, 1) end
@@ -9943,6 +9947,7 @@ do
     SN.cyc = { n = SN.cycN, mode = mode, arm = arms[math.random(#arms)], tG = GetTime(), id = id, p = p, prevQ = nil, q = SN.lastBaitQ or 1, fpm = ppm, fupm = upm,
                disc = nb and nb.p == p and nb.d or nil, base = nb and nb.p == p and nb.b or SN.Baseline(id) }
     SN.lastBaitP = SN.lastBaitP or {}; SN.lastBaitP[id] = p
+    SN.cyc.cxl = SN.cxlMode; SN.cxlMode = nil   -- 0.57.1
     SN.nextBait = nil   -- 0.55.2: next bait gets a fresh price
   end
   -- seconds until the next bait may go up (nil = now). Quiet point = when the bait sold or the last deal vanished,
@@ -10141,7 +10146,15 @@ do
     while #SN.pt > 50 do table.remove(SN.pt, 1) end
     SN.holdUntil = GetTime() + 1.5   -- 0.46.2: no Snipe searches right after a post, so the post isn't dropped
     local cc = SN.Cfg()
-    if isBait and not (cc.cycle and (cc.cancelMs or 300) <= 0) then SN.cb = { id = id, p = p, t = GetTime(), money = GetMoney() } end
+    -- 0.57.1: with c.cancelAB, baits alternate: cancel / keep (strictly every other one, so both see the same market)
+    local wantCxl
+    if isBait and cc.cycle and cc.cancelAB then SN.cxlFlip = not SN.cxlFlip; wantCxl = SN.cxlFlip
+    else wantCxl = isBait and not (cc.cycle and (cc.cancelMs or 300) <= 0) end
+    if isBait then
+      SN.cxlMode = wantCxl and "cancel" or "keep"
+      if SN.cyc and SN.cyc.cxl == nil and GetTime() - SN.cyc.tG < 3 then SN.cyc.cxl = SN.cxlMode; SN.cxlMode = nil end
+    end
+    if isBait and wantCxl then SN.cb = { id = id, p = p, t = GetTime(), money = GetMoney() } end
     for _, d in ipairs({ 4, 6, 8 }) do
       C_Timer.After(d, function()
         if not ns.ahOpen or ns.quotePending or ns.pendingBuy or ns.postConfirm or SN.huntT or SN.Probing() then return end
@@ -10155,9 +10168,33 @@ do
   do
     local ef = CreateFrame("Frame")
     for _, ev in ipairs({ "AUCTION_HOUSE_AUCTION_CREATED", "OWNED_AUCTIONS_UPDATED", "AUCTION_HOUSE_SHOW_ERROR", "AUCTION_CANCELED",
-                          "PLAYER_MONEY" }) do pcall(ef.RegisterEvent, ef, ev) end
-    ef:SetScript("OnEvent", function(_, e, a1)
+                          "PLAYER_MONEY", "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION" }) do pcall(ef.RegisterEvent, ef, ev) end
+    ef:SetScript("OnEvent", function(_, e, a1, a2, a3)
       local cb = SN.cb
+      -- 0.57.1: "sold" notification (4, name, auction id) comes right before AUCTION_CANCELED for a sale, so a cancel
+      -- answer can be told apart from a sale without asking for the owned list (2 more AH messages)
+      if e == "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION" then
+        if a1 == 4 and type(a3) == "number" then SN.soldAid = SN.soldAid or {}; SN.soldAid[a3] = GetTime() end
+        return
+      end
+      if SN.Cfg().cancelAB and SN.lastCancel and not SN.lastCancel.ack and GetTime() - SN.lastCancel.t < 3
+         and (e == "AUCTION_CANCELED" or e == "AUCTION_HOUSE_SHOW_ERROR") then
+        local lc, cy = SN.lastCancel, SN.cyc
+        local ms = math.floor((GetTime() - lc.t) * 1000 + 0.5)
+        if e == "AUCTION_HOUSE_SHOW_ERROR" then
+          if cy then cy.cxlErr = (cy.cxlErr and (cy.cxlErr .. ",") or "") .. tostring(a1) end
+          Log(("snipe: bait cancel %d @%d try %d answered with error %s after %d ms"):format(lc.id, lc.p, (cb and cb.tries) or 0, tostring(a1), ms))
+          return   -- SN.CbActive sends it again after c.retry
+        end
+        if a1 == lc.aid then
+          local res = (SN.soldAid and SN.soldAid[a1]) and "sold" or "cancelled"
+          lc.ack = e; SN.lastCancel = nil
+          if cy then cy.cxlRes = res; cy.cxlMs = math.floor(((lc.up or 0) * 1000) + ms) end
+          if SN.cb and SN.cb.aid == a1 then SN.cb.done = true; SN.cb = nil end
+          Log(("snipe: bait cancel %s %d @%d: %s %d ms after the cancel was sent, %.1fs after the post"):format(res == "sold" and "LOST (sold first)" or "CONFIRMED", lc.id, lc.p, res, ms, (lc.up or 0) + ms / 1000))
+          return
+        end
+      end
       -- 0.46.5: the created event carries the new auction's ID: no owned-list lookup needed
       if e == "AUCTION_HOUSE_AUCTION_CREATED" then pcall(SN.PTCreated, a1) end
       if cb and e == "AUCTION_HOUSE_AUCTION_CREATED" and type(a1) == "number" and not cb.aid then
@@ -10177,7 +10214,7 @@ do
       elseif e == "OWNED_AUCTIONS_UPDATED" then
         if cb and not cb.sent and not cb.aid then pcall(SN.FindBaitAid) end
         if SN.lastCancel and SN.lastCancel.ack then pcall(SN.VerifyCancel) end
-      elseif SN.lastCancel and GetTime() - SN.lastCancel.t < 3 and not SN.lastCancel.ack then
+      elseif SN.lastCancel and GetTime() - SN.lastCancel.t < 3 and not SN.lastCancel.ack and not SN.Cfg().cancelAB then
         -- 0.46.5: AUCTION_CANCELED also fires when the bait had already sold. Check the owned list: sold (status 1)
         -- or gone (cancelled).
         local lc = SN.lastCancel
@@ -10336,6 +10373,7 @@ do
         -- 0.47.1: keep the bait in cancel mode until the AH confirms (AUCTION_CANCELED) or it sells; a cancel can be
         -- dropped silently when the AH is busy, so it may be sent again after 1.5 s
         cb.sentT = GetTime(); cb.tries = (cb.tries or 0) + 1
+        if SN.cyc then SN.cyc.cxlTries = cb.tries end
         -- 0.47.0: search fast right after the cancel: the sellers' dumps come within seconds
         local c = SN.Cfg()
         SN.holdUntil = 0

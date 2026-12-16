@@ -11030,12 +11030,12 @@ do
     local L = {}
     local n = #list
     if n == 0 then L[1] = "Live stats: no baits yet (they show after the first bait cycle)"; SN.statC = { t = now, L = L } return L end
-    local t0 = list[n].at - list[n].dur
+    local t0 = list[n].at - math.min(list[n].dur, 60)
     local H, S = DB.hunts or {}, DB.snipeLog or {}
     local dumpB, races, won, units, cost, gain, bcost, sold = 0, 0, 0, 0, 0, 0, 0, {}
     local last = {}
     for _, r in ipairs(list) do
-      local a, b = r.at - r.dur, r.at
+      local a, b = r.at - math.min(r.dur, 60), r.at
       local any = (r.bought or 0) > 0
       for j = #H, 1, -1 do local h = H[j]; if h.t < t0 - 5 then break end
         if h.t >= a and h.t < b then any = true; races = races + 1; if h.out == "BOUGHT" then won = won + 1 end
@@ -11063,7 +11063,7 @@ do
       #sold > 0 and ("%.1f s"):format(sold[math.ceil(#sold / 2)] / 1000) or "-")
     -- this round: cycles back to the first 15-min gap
     local rn, rt0, rnet = 0, nil, 0
-    for i = #C, 1, -1 do local r = C[i]; if r.p and r.dur then if rt0 and rt0 - r.at > 900 then break end; rn = rn + 1; rt0 = r.at - r.dur
+    for i = #C, 1, -1 do local r = C[i]; if r.p and r.dur then if rt0 and rt0 - r.at > 900 then break end; rn = rn + 1; rt0 = r.at - math.min(r.dur, 60)
       local v = SN.Resale(r.base or 7700); rnet = rnet - ((type(r.sold) == "number") and (v - 0.95 * r.p) or 5) end end
     local ru = 0
     if rt0 then for j = #S, 1, -1 do local x = S[j]; if x.t < rt0 then break end; ru = ru + x.q; rnet = rnet + SN.Resale(x.base or 7700) * x.q - x.c end end

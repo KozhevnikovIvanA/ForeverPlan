@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.58.0"
+local VERSION = "0.58.1"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -9734,6 +9734,7 @@ do
   for i, h in ipairs(SN.HERBS) do
     local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
     b:SetSize(100, 22); b:SetPoint("TOPLEFT", 10 + (i - 1) * 104, -24); b:SetText(ItemName(h.id))
+    if i > 1 then SN.UIG = "adv"; SN.Reg(b); SN.UIG = "main" end   -- 0.58.1: only Dreamfoil in the clean layout
     b:SetScript("OnClick", function()
       SN.Cfg().focus = h.id
       if ns.quote and tracked[ns.quote.itemID] then pcall(C_AuctionHouse.CancelCommoditiesPurchase); ns.quote = nil end
@@ -9745,7 +9746,9 @@ do
   -- headline: the price we buy at, and why
   local buyAt = Txt("", 10, -56, "GameFontNormalLarge", 410)
   local why = Txt("", 10, -78, "GameFontHighlightSmall", 410)
+  SN.UIG = "adv"   -- 0.58.1: "You have x of target" line: full layout only (the usual-price line wraps into its place)
   local hold = Txt("", 10, -94, "GameFontHighlightSmall", 410)
+  SN.UIG = "main"
   Line(-110)
 
   -- the price list from the last search (0.58.0: shown in the full layout only; the clean one shows live stats here)
@@ -11019,7 +11022,8 @@ do
     f:SetHeight(adv and 458 or 364)
     SN.tgl:SetText(adv and "Less" or "More")
   end
-  pcall(SN.Layout)
+  -- 0.58.1: the window is built before the saved settings load, so the layout is applied on the first fill
+  -- (it used to run here, failed on the missing settings, and left every row showing on top of each other)
   -- last 30 baits: cycle i covers [at - dur, at] (at = when it ended, i.e. when the next bait went up)
   function SN.Stats()
     local now = GetTime()
@@ -11077,6 +11081,7 @@ do
 
   function SN.Fill()
     local c, h = SN.Cfg(), SN.Focus()
+    if not SN.laidOut then local okL, eL = pcall(SN.Layout); SN.laidOut = true; if not okL then Log("snipe layout error: " .. tostring(eL)) end end
     if SN.statT and SN.Cfg().uiAdv ~= true then local okS, L = pcall(SN.Stats); for i = 1, 8 do SN.statT[i]:SetText(okS and L[i] or (i == 1 and ("stats error: " .. tostring(L)) or "")) end end
     if SN.mktTxt then local okT, t = pcall(SN.FlowText); SN.mktTxt:SetText(okT and t or "") end
     if SN.UpdateBait then pcall(SN.UpdateBait) end

@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.57.4"
+local VERSION = "0.57.5"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8798,6 +8798,10 @@ do
     -- auction is in its owned list. Post + owned-list query at once -> cancel possible ~0.9 s after the press, cancelled
     -- ~1.9 s after it. So: query right after the post, cancel as soon as canCancel says yes (no extra wait)
     if not c.v0573 then c.v0573 = true; c.cancelMs = 0 end
+    -- 0.57.5: off again. With the owned list loaded the cancel does go out, but the AH answers error 9 (ItemHasQuote):
+    -- a buyer's price check already covers our cheap unit by ~1.2 s after it is created, and a quoted unit can't be
+    -- cancelled. 16 Dec 16:57: both cancels -> error 9, then sold. Baits are kept (no cancel), as before 0.57.1
+    if not c.v0575 then c.v0575 = true; c.cancelAB = false; c.cancelMs = 0 end
     if not c.v0569 then c.v0569 = true; c.baitFix = c.baitFix or 4100; c.baitFixVar = c.baitFixVar or 100; c.hitFrac = nil; SN.nextBait = nil end
     if not c.v0565 then
       c.v0565 = true

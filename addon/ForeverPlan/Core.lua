@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.57.1"
+local VERSION = "0.57.2"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -13016,6 +13016,124 @@ end
   end
   SLASH_FOREVERPLANQTEST1 = "/fpq"
   SlashCmdList.FOREVERPLANQTEST = function()
+    if not f then Make() end
+    f:Show()
+  end
+end)()
+
+-- 0.57.2 cancel test (/fpc): post 1 Dreamfoil far above market (nobody buys it), then try to cancel it in different
+-- ways and log exactly what the client and the AH do. 16 Dec 15:42: 16 of 18 bait cancels lost to the sale, the first
+-- cancel never answered. Every line goes to chat and DB.cxTest (kept for analysis).
+;(function()
+  local ID, PRICE = 13463, 15000
+  local f, st, T = nil, nil, {}
+  local function TP() return GetTimePreciseSec and GetTimePreciseSec() or GetTime() end
+  local function Say(s)
+    local ms = T.t0 and math.floor((TP() - T.t0) * 1000 + 0.5) or 0
+    local line = ("+%d ms  %s"):format(ms, s)
+    Log("ctest: " .. line); P("ctest: " .. line)
+    DB.cxTest = DB.cxTest or {}; table.insert(DB.cxTest, date("%H:%M:%S") .. " run " .. tostring(T.run or 0) .. " " .. line)
+    while #DB.cxTest > 600 do table.remove(DB.cxTest, 1) end
+    T.lines = T.lines or {}; table.insert(T.lines, line); while #T.lines > 9 do table.remove(T.lines, 1) end
+    if st then st:SetText(table.concat(T.lines, "\n")) end
+  end
+  local function Owned(aid)
+    local n = C_AuctionHouse.GetNumOwnedAuctions and C_AuctionHouse.GetNumOwnedAuctions() or 0
+    for i = 1, n do
+      local o = C_AuctionHouse.GetOwnedAuctionInfo(i)
+      if o and o.auctionID == aid then return "listed(status " .. tostring(o.status) .. ")", n end
+    end
+    return "not in owned list", n
+  end
+  local function State()
+    local aid = T.aid
+    local can = aid and C_AuctionHouse.CanCancelAuction and select(2, pcall(C_AuctionHouse.CanCancelAuction, aid))
+    local rdy = C_AuctionHouse.IsThrottledMessageSystemReady and C_AuctionHouse.IsThrottledMessageSystemReady()
+    local own, n = "?", 0
+    if aid then own, n = Owned(aid) end
+    return ("canCancel=%s ready=%s owned=%s (%d owned)"):format(tostring(can), tostring(rdy), own, n)
+  end
+  local ev = CreateFrame("Frame")
+  for _, e in ipairs({ "AUCTION_HOUSE_AUCTION_CREATED", "OWNED_AUCTIONS_UPDATED", "AUCTION_CANCELED", "AUCTION_HOUSE_SHOW_ERROR",
+    "AUCTION_HOUSE_SHOW_NOTIFICATION", "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION", "UI_ERROR_MESSAGE", "PLAYER_MONEY",
+    "AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED", "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT", "AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED",
+    "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED", "AUCTION_HOUSE_THROTTLED_SYSTEM_READY", "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN" }) do
+    pcall(ev.RegisterEvent, ev, e)
+  end
+  ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
+    if not T.on or TP() - (T.last or 0) > 30 then return end
+    if e == "AUCTION_HOUSE_AUCTION_CREATED" and type(a1) == "number" then T.aid = a1; T.createdT = TP() end
+    if e == "PLAYER_MONEY" then Say(("money %+d copper"):format(GetMoney() - (T.money or GetMoney()))); T.money = GetMoney() return end
+    Say(("%s %s %s %s"):format(e:gsub("AUCTION_HOUSE_THROTTLED_", "T_"):gsub("AUCTION_HOUSE_", "AH_"), tostring(a1 or ""), tostring(a2 or ""), tostring(a3 or "")))
+  end)
+  -- watch canCancel / owned / ready every 100 ms for 30 s after the post and log each change
+  local sam = CreateFrame("Frame")
+  local acc, lastS = 0, nil
+  sam:SetScript("OnUpdate", function(_, el)
+    if not T.on or not T.aid or TP() - (T.t0 or 0) > 30 then return end
+    acc = acc + el; if acc < 0.1 then return end; acc = 0
+    local s = State()
+    if s ~= lastS then lastS = s; Say("state: " .. s) end
+  end)
+  local function Cancel(how)
+    if not T.aid then Say("no test auction yet (press 1 and wait for AUCTION_CREATED)") return end
+    T.last = TP(); T.tries = (T.tries or 0) + 1
+    Say(("cancel #%d (%s) pressed, %s since created; before: %s"):format(T.tries, how,
+      T.createdT and ("%.2fs"):format(TP() - T.createdT) or "?", State()))
+    local okC, r1, r2 = pcall(C_AuctionHouse.CancelAuction, T.aid)
+    Say(("CancelAuction returned ok=%s %s %s"):format(tostring(okC), tostring(r1), tostring(r2)))
+  end
+  local function Btn(parent, text, x, y, w, fn)
+    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    b:SetSize(w, 26); b:SetPoint("TOPLEFT", x, y); b:SetText(text); b:SetScript("OnClick", fn)
+    return b
+  end
+  local function Make()
+    local ok, fr = pcall(CreateFrame, "Frame", "ForeverPlanCTest", UIParent, "BasicFrameTemplateWithInset")
+    if not ok then fr = CreateFrame("Frame", "ForeverPlanCTest", UIParent) end
+    f = fr
+    f:SetSize(460, 290); f:SetPoint("CENTER", 0, 140); f:SetFrameStrata("DIALOG")
+    f:SetMovable(true); f:EnableMouse(true); f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", f.StartMoving); f:SetScript("OnDragStop", f.StopMovingOrSizing)
+    if not ok then local bg = f:CreateTexture(nil, "BACKGROUND"); bg:SetAllPoints(); bg:SetColorTexture(0, 0, 0, 0.85) end
+    local t = f:CreateFontString(nil, "OVERLAY", "GameFontNormal"); t:SetPoint("TOP", 0, -6)
+    t:SetText(("Cancel test: 1 Dreamfoil @ %.2fg (above market, won't sell)"):format(PRICE / 10000))
+    Btn(f, "1. Post test auction", 14, -32, 140, function()
+      if not ns.ahOpen then Say("open the auction house first") return end
+      local bag, slot = FindInBags(ID)
+      if not bag then Say("no Dreamfoil in bags") return end
+      T = { on = true, t0 = TP(), last = TP(), money = GetMoney(), run = ((DB.cxRun or 0) + 1) }
+      DB.cxRun = T.run; lastS = nil
+      ns.qtestUntil = GetTime() + 40   -- no addon searches meanwhile
+      local loc = ItemLocation:CreateFromBagAndSlot(bag, slot)
+      local okP, needs = pcall(C_AuctionHouse.PostCommodity, loc, 1, 1, PRICE)
+      Say(("post sent ok=%s needsConfirm=%s (searches paused 40 s)"):format(tostring(okP), tostring(needs)))
+      if okP and needs then T.pc = { loc = loc } ; Say("the AH wants a confirm: press 1b") end
+    end)
+    Btn(f, "1b. Confirm post", 160, -32, 120, function()
+      if not (T.pc) then Say("nothing to confirm") return end
+      T.last = TP()
+      local okC = pcall(C_AuctionHouse.ConfirmPostCommodity, T.pc.loc, 1, 1, PRICE); T.pc = nil
+      Say("confirm post sent ok=" .. tostring(okC))
+    end)
+    Btn(f, "2. Cancel (click)", 14, -62, 140, function() Cancel("click") end)
+    Btn(f, "3. Query owned", 160, -62, 120, function()
+      T.last = TP()
+      local po = (Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0
+      local okQ = pcall(C_AuctionHouse.QueryOwnedAuctions, { { sortOrder = po, reverseSort = false } })
+      Say("QueryOwnedAuctions sent ok=" .. tostring(okQ) .. "; " .. State())
+    end)
+    Btn(f, "4. Cancel via timer", 286, -62, 160, function()
+      Say("timer cancel armed: fires 0.2 s after this click, outside the click")
+      C_Timer.After(0.2, function() Cancel("timer, no click") end)
+    end)
+    Btn(f, "Close", 326, -256, 120, function() ns.qtestUntil = nil; T.on = false; f:Hide() end)
+    st = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    st:SetPoint("TOPLEFT", 16, -96); st:SetWidth(430); st:SetJustifyH("LEFT")
+    st:SetText("Don't scroll Snipe during the test. Press 1, wait for AUCTION_CREATED, then follow the plan.")
+  end
+  SLASH_FOREVERPLANCTEST1 = "/fpc"
+  SlashCmdList.FOREVERPLANCTEST = function()
     if not f then Make() end
     f:Show()
   end

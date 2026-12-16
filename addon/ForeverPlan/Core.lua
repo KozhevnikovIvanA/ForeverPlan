@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.56.9"
+local VERSION = "0.57.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -9397,6 +9397,10 @@ do
     local c = SN.Cfg()
     if not (c.probe and c.cycle) then return false end
     if c.modeAB and not (SN.cyc and SN.cyc.mode == "probe") then return false end
+    -- 0.57.0: no searches at all while the wheel is price-checking (16 Dec 12:00: 26 searches in 10 min, and races
+    -- started from a search won 9 of 36 vs 53-63% for price checks). The usual price now comes from clean price
+    -- checks (SN.NotePrice). Searches still run while learning (no usual price yet) or with c.noSearch = false.
+    if c.noSearch ~= false and SN.Probing() and SN.Baseline(SN.Focus().id) then return true end
     if not SN.WinOpen() then return false end
     -- 0.56.4: the window now covers almost all the time while cycling, so let one search through every
     -- c.winSearch s (30) to keep the usual price, bait price and limit fresh
@@ -10593,7 +10597,18 @@ do
       end
     end
     pr.base, pr.n = total, q.qty
+    -- 0.57.0: a clean price check (no dump in it) is a usual-price point, so the usual price stays fresh without searches
+    if q.probe == "probe" and q.qty >= 10 then pcall(SN.NotePrice, q.itemID, math.floor(total / q.qty)) end
     pcall(SN.ProbeSum)
+  end
+  -- 0.57.0: one usual-price point every 20 s at most, into the same list searches fill (DB.floors)
+  function SN.NotePrice(id, p)
+    if not (DB and p and p > 0) or ns.ahNeutral then return end
+    DB.floors = DB.floors or {}
+    local L = DB.floors[id]; if not L then L = {}; DB.floors[id] = L end
+    local now, last = time(), L[#L]
+    if last and now - last[1] < 20 then return end
+    L[#L + 1] = { now, p }
   end
   function SN.Wheel()
     local ws = SN.wst

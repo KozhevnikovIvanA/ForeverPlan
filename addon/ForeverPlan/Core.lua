@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.58.1"
+local VERSION = "0.58.2"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -121,11 +121,13 @@ end
 -- 0.41.4: remember what is equipped (links) and the main caster stats, for gear planning
 function ns.SaveEquip()
   local c = CharDB()
-  local eq = {}
+  local eq, n = {}, 0
   for slot = 1, 19 do
     local l = GetInventoryItemLink("player", slot)
-    if l then eq[slot] = l end
+    if l then eq[slot] = l; n = n + 1 end
   end
+  -- 0.58.2: at logout the client returns no items and zero stats; keep the last real snapshot
+  if n == 0 then return end
   c.equip = eq
   c.equipTime = time()
   local st = {}

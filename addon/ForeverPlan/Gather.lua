@@ -1,4 +1,4 @@
--- ForeverPlan Gather: build a group from the Group Finder, /who and whispers.
+-- ForeverPlan Gather: build a group from the Group Finder and whispers.
 -- /fpg opens the panel. Ranked candidates from those sources; you whisper them
 -- (one or a selected batch), replies are read and sorted, and you approve and invite.
 -- Must-haves the addon can't verify (a UBRS key) are only ever claims: they wait for your approval.
@@ -308,9 +308,8 @@ function G.Score(c, need, keyUnmet)
   end
   local gp = G.GearScore(c, r)
   if gp then s = s + math.floor((gp - 50) * 1.2); why[#why + 1] = "gear " .. gp .. "%" end
-  s = s + ({ [0] = 0, 15, 40, 60 })[c.src or 1]
-  if c.src == 3 then why[#why + 1] = "whispered you" elseif c.src == 2 then why[#why + 1] = "listed for this" elseif c.src == 1 then why[#why + 1] = "listed, other" elseif c.src == 0 then why[#why + 1] = "near instance" end
-  if c.src == 0 and c.guild and c.guild ~= "" then s = s - 10 end
+  s = s + (({ [0] = 0, 15, 40, 60 })[c.src or 1] or 0)
+  if c.src == 3 then why[#why + 1] = "whispered you" elseif c.src == 2 then why[#why + 1] = "listed for this" elseif c.src == 1 then why[#why + 1] = "listed, other" end
   local age = (time() - (c.last or time())) / 60
   s = s - math.min(30, age)
   if age > 15 then why[#why + 1] = math.floor(age) .. "m old" end
@@ -333,7 +332,9 @@ function G.Rank()
   local keyUnmet = G.T().keyReq and G.DB().keyReq ~= false and keys == 0
   local list = {}
   for _, c in pairs(G.cands) do
-    if not c.roleFix then local gr = G.GearRole(c); if gr then c.role, c.roleGear = gr, true end end
+    if c.roles and not c.roleUser then
+      for _, r in ipairs(ROLES) do if c.roles[r] and need[r] and need[r] > 0 then c.role = r; break end end
+    elseif not c.roleFix then local gr = G.GearRole(c); if gr then c.role, c.roleGear = gr, true end end
     local s, why = G.Score(c, need, keyUnmet)
     if s then c.score, c.why = s, why; list[#list + 1] = c end
   end
@@ -419,8 +420,10 @@ function G.GFSearch()
   if not m then G.Note("No Group Finder activity for " .. G.T().name); G.Log("gf: no activity match"); return end
   G.gfIds = {}
   for _, id in ipairs(m.ids) do G.gfIds[id] = true end
-  local ok, err = pcall(C_LFGList.Search, m.cat, m.ids)
-  if not ok then ok, err = pcall(C_LFGList.Search, m.cat) end
+  -- one call per click: Search needs the click (hardware event) and a second call in the same click is blocked.
+  -- Forever: Search(categoryID, filter, preferredFilters, languageFilter, crossFaction, advancedFilter, activityIDsFilter)
+  local lang = C_LFGList.GetLanguageSearchFilter and C_LFGList.GetLanguageSearchFilter() or nil
+  local ok, err = pcall(C_LFGList.Search, m.cat, 0, 0, lang, false, nil, m.ids)
   G.gfT, G.gfCat = time(), m.cat
   G.Log(("gf search cat %s ids %s ok %s %s"):format(tostring(m.cat), table.concat(m.ids, ","), tostring(ok), tostring(err or "")))
   if not ok then G.Note("Group Finder search refused") end
@@ -434,6 +437,39 @@ local function dump(v, depth)
   return "{" .. table.concat(out, ",") .. "}"
 end
 
+-- role(s) and class of a solo listing; Forever's API shape isn't documented, so try the known variants
+function G.GFMember(rid, log)
+  local role, class, roles
+  if C_LFGList.GetSearchResultPlayerInfo then
+    local ok, p = pcall(C_LFGList.GetSearchResultPlayerInfo, rid, 1)
+    if log then G.Log("gf player " .. dump(ok and p)) end
+    if ok and type(p) == "table" then
+      role, class = p.assignedRole, p.classFilename
+      local lr = p.lfgRoles
+      if type(lr) == "table" then roles = { tank = lr.tank or nil, heal = lr.healer or nil, dps = lr.dps or lr.damage or nil } end
+    end
+  end
+  if not class and C_LFGList.GetSearchResultMemberInfo then
+    local ok, r1, r2, r3 = pcall(C_LFGList.GetSearchResultMemberInfo, rid, 1)
+    if log then G.Log("gf member " .. dump(r1) .. " " .. tostring(r2) .. " " .. tostring(r3)) end
+    if ok then
+      if type(r1) == "table" then role, class = r1.assignedRole or r1.role, r1.classFilename or r1.class
+      else role, class = role or r1, r2 end
+    end
+  end
+  if not class and C_LFGList.GetSearchResultLeaderInfo then
+    local ok, li = pcall(C_LFGList.GetSearchResultLeaderInfo, rid)
+    if log then G.Log("gf leader " .. dump(ok and li)) end
+    if ok and type(li) == "table" then
+      class = li.classFilename
+      role = role or li.assignedRole
+      if type(li.lfgRoles) == "table" and not roles then roles = { tank = li.lfgRoles.tank or nil, heal = li.lfgRoles.healer or nil, dps = li.lfgRoles.dps or nil } end
+    end
+  end
+  if role == "NONE" then role = nil end
+  return role, class, roles
+end
+
 function G.OnGFResults()
   local ok, n, results = pcall(C_LFGList.GetSearchResults)
   if not ok then G.Log("gf results error " .. tostring(n)); return end
@@ -444,7 +480,16 @@ function G.OnGFResults()
     if okI and info and not info.isDelisted then
       if i <= 2 then G.Log("gf raw " .. dump(info)) end
       local here = false
-      for _, a in ipairs(info.activityIDs or { info.activityID }) do if G.gfIds and G.gfIds[a] then here = true end end
+      local acts = info.activityIDs or { info.activityID }
+      for _, a in ipairs(acts) do if G.gfIds and G.gfIds[a] then here = true end end
+      -- no matching id: fall back to the activity name, then to the listing text
+      if not here then
+        for _, a in ipairs(acts) do
+          local okA, ai = pcall(C_LFGList.GetActivityInfoTable, a)
+          if okA and ai and G.MatchesTemplate((ai.fullName or ai.shortName or ""):lower()) then here = true end
+        end
+      end
+      if not here and G.MatchesTemplate(((info.name or "") .. " " .. (info.comment or "")):lower()) then here = true end
       local members = info.numMembers or 1
       if members > 1 then
         if here then groups = groups + 1 end
@@ -454,17 +499,13 @@ function G.OnGFResults()
         local full = info.leaderName
         local name = full and G.Short(full)
         if name and name ~= UnitName("player") and not G.Members()[name] then
-          local r1, r2, r3 = nil, nil, nil
-          local okM; okM, r1, r2, r3 = pcall(C_LFGList.GetSearchResultMemberInfo, rid, 1)
-          if i <= 2 then G.Log("gf member " .. dump(r1) .. " " .. tostring(r2) .. " " .. tostring(r3)) end
-          local role, class
-          if type(r1) == "table" then role, class = r1.assignedRole or r1.role, r1.classFilename or r1.class
-          else role, class = r1, r2 end
+          local role, class, roles = G.GFMember(rid, i <= 2)
           local isNew = not G.cands[name]
           local c = G.Touch(name, nil, full)
           c.class = c.class or class
-          if GF_ROLE[role or ""] then c.role, c.roleFix = GF_ROLE[role], true end
-          c.role = c.role or CLASS_ROLE[class or ""]
+          if roles and next(roles) then c.roles = roles; c.roleFix = true
+          elseif GF_ROLE[role or ""] then c.role, c.roleFix = GF_ROLE[role], true end
+          c.role = c.role or (roles and (roles.tank and "tank" or roles.heal and "heal" or roles.dps and "dps")) or CLASS_ROLE[class or ""]
           c.src = math.max(c.src or 0, here and 2 or 1)     -- 2 listed for this instance, 1 listed for something else
           c.level = info.leaderLevel or c.level
           local cm = info.comment and info.comment ~= "" and info.comment or nil
@@ -479,42 +520,6 @@ function G.OnGFResults()
   G.gf = { n = #results, solo = solo, soloHere = soloHere, groups = groups, t = time() }
   G.Note(("Group Finder: %d new"):format(added))
   G.Log(("gf results %d, solo %d (%d here), groups here %d, new %d"):format(#results, solo, soloHere, groups, added))
-end
-
-function G.WhoScan()
-  local t = G.T()
-  if not t.zone then G.Note("No zone known for " .. t.name); return end
-  local lo = t.size > 5 and 60 or 55
-  if C_FriendList and C_FriendList.SetWhoToUi then C_FriendList.SetWhoToUi(true) elseif SetWhoToUI then SetWhoToUI(1) end
-  G.whoT = GetTime()
-  local q = ('z-"%s" %d-60'):format(t.zone, lo)
-  if C_FriendList and C_FriendList.SendWho then C_FriendList.SendWho(q) else SendWho(q) end
-  G.Log("who " .. q)
-end
-
-function G.OnWho()
-  if not G.whoT or GetTime() - G.whoT > 10 then return end
-  G.whoT = nil
-  if FriendsFrame and FriendsFrame:IsShown() and HideUIPanel then HideUIPanel(FriendsFrame) end
-  local n = C_FriendList and C_FriendList.GetNumWhoResults and C_FriendList.GetNumWhoResults() or 0
-  local added = 0
-  for i = 1, n do
-    local w = C_FriendList.GetWhoInfo(i)
-    if w and w.fullName then
-      local name = G.Short(w.fullName)
-      if name ~= UnitName("player") and not G.cands[name] and not G.Members()[name] then
-        local c = G.Touch(name, nil, w.fullName)
-        c.class = c.class or w.filename
-        c.role = c.role or CLASS_ROLE[w.filename or ""]
-        c.src = 0
-        c.msg = ("lvl %d, %s%s"):format(w.level or 0, w.area or "?", (w.fullGuildName and w.fullGuildName ~= "") and (" <" .. w.fullGuildName .. ">") or "")
-        c.guild = w.fullGuildName
-        added = added + 1
-      end
-    end
-  end
-  G.Note(("Who: %d found, %d new"):format(n, added))
-  G.Log(("who result %d new %d"):format(n, added))
 end
 
 function G.Approve(c)
@@ -704,15 +709,7 @@ function G.Build()
 
   -- row 3: where people come from
   G.gfBtn = Btn(f, 150, 20, "Search Group Finder", G.GFSearch); G.gfBtn:SetPoint("TOPLEFT", 12, -82)
-  G.whoBtn = Btn(f, 100, 20, "Who nearby", G.WhoScan); G.whoBtn:SetPoint("LEFT", G.gfBtn, "RIGHT", 4, 0)
-  G.srcT = Txt(f, "s", 0.8, 0.8, 0.8); G.srcT:SetPoint("LEFT", G.whoBtn, "RIGHT", 10, 0); G.srcT:SetWidth(330); G.srcT:SetWordWrap(false)
-  G.whoBtn:SetScript("OnEnter", function(s)
-    local t = G.T()
-    GameTooltip:SetOwner(s, "ANCHOR_BOTTOM"); GameTooltip:AddLine("Who nearby")
-    GameTooltip:AddLine(("Lists level %d-60 players in %s, the zone of %s. They didn't ask for a group, so they rank below LFG posts."):format(t.size > 5 and 60 or 55, t.zone or "?", t.name), 0.9, 0.9, 0.9, true)
-    GameTooltip:Show()
-  end)
-  G.whoBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  G.srcT = Txt(f, "s", 0.8, 0.8, 0.8); G.srcT:SetPoint("LEFT", G.gfBtn, "RIGHT", 10, 0); G.srcT:SetWidth(430); G.srcT:SetWordWrap(false)
 
   -- decisions
   local dh = Txt(f, "s", 1, 0.82, 0); dh:SetPoint("TOPLEFT", 12, -112); dh:SetText("Replied: needs your decision")
@@ -742,7 +739,7 @@ function G.Build()
     row.role:SetScript("OnClick", function()
       local c = row.c; if not c then return end
       local i2 = 1; for k, r in ipairs(ROLES) do if r == c.role then i2 = k end end
-      c.role, c.roleFix, c.roleGear = ROLES[i2 % 3 + 1], true, nil; G.Dirty()
+      c.role, c.roleFix, c.roleGear, c.roleUser = ROLES[i2 % 3 + 1], true, nil, true; G.Dirty()
     end)
     row.gear = Txt(row, "s"); row.gear:SetPoint("LEFT", 212, 0); row.gear:SetWidth(46); row.gear:SetWordWrap(false)
     row.msg = Txt(row, "s", 0.75, 0.75, 0.75); row.msg:SetPoint("LEFT", 262, 0); row.msg:SetWidth(186); row.msg:SetWordWrap(false)
@@ -821,7 +818,6 @@ function G.Fill()
   else
     G.srcT:SetText("|cffffcc00Not searched yet|r: click Search Group Finder")
   end
-  G.whoBtn:SetShown(t.zone and true or false)
 
   local dec = {}
   for _, c in pairs(G.cands) do if c.state == "decision" then dec[#dec + 1] = c end end
@@ -844,10 +840,8 @@ function G.Fill()
   for _, c in ipairs(list) do if c.sel then nsel = nsel + 1 end end
   G.listEmpty:SetShown(#list == 0)
   if #list == 0 then
-    G.listEmpty:SetText(("No one yet. People are added when you:\n" ..
-      "  1. click Search Group Finder: players listed on their own for %s rank first,\n" ..
-      "  2. click Who nearby: level 55-60 players in %s,\n" ..
-      "  or when someone whispers you about the group."):format(t.name, t.zone or "the instance zone"))
+    G.listEmpty:SetText(("No one yet. Click Search Group Finder: players listed on their own for %s rank first.\n" ..
+      "Searches made in Blizzard's Group Finder window are read too, and so are whispers about the group."):format(t.name))
   end
   for i, row in ipairs(G.rows) do
     local c = list[i]
@@ -877,8 +871,8 @@ end
 
 -- ---------- events ----------
 local ev = CreateFrame("Frame")
-for _, e in ipairs({ "ADDON_LOADED", "PLAYER_LOGOUT", "CHAT_MSG_WHISPER", "CHAT_MSG_SYSTEM", "GROUP_ROSTER_UPDATE", "WHO_LIST_UPDATE",
-                    "LFG_LIST_SEARCH_RESULTS_RECEIVED", "LFG_LIST_SEARCH_FAILED" }) do ev:RegisterEvent(e) end
+for _, e in ipairs({ "ADDON_LOADED", "PLAYER_LOGOUT", "CHAT_MSG_WHISPER", "CHAT_MSG_SYSTEM", "GROUP_ROSTER_UPDATE",
+                    "LFG_LIST_SEARCH_RESULTS_RECEIVED", "LFG_LIST_SEARCH_FAILED", "ADDON_ACTION_BLOCKED" }) do ev:RegisterEvent(e) end
 ev:SetScript("OnEvent", function(_, e, ...)
   if e == "ADDON_LOADED" then
     if ... == "ForeverPlan" then
@@ -905,7 +899,7 @@ ev:SetScript("OnEvent", function(_, e, ...)
     elseif e == "LFG_LIST_SEARCH_FAILED" then G.Note("Group Finder search failed"); G.Log("gf search failed " .. tostring((...)))
     elseif e == "CHAT_MSG_WHISPER" then local text, sender = ...; G.OnWhisper(text, sender, select(12, ...))
     elseif e == "CHAT_MSG_SYSTEM" then G.OnSystem((...))
-    elseif e == "WHO_LIST_UPDATE" then G.OnWho(); G.Dirty()
+    elseif e == "ADDON_ACTION_BLOCKED" then local who, fn = ...; if who == "ForeverPlan" then G.Log("blocked " .. tostring(fn)); G.Note("Blocked: " .. tostring(fn)) end
     elseif e == "GROUP_ROSTER_UPDATE" then
       for name in pairs(G.Members()) do local c = G.cands[name]; if c and c.state ~= "joined" then c.state = "joined"; if c.role then G.roleOf[name] = c.role end end end
       G.Dirty()

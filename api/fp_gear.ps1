@@ -31,7 +31,7 @@ $TokenFile = Join-Path $Here "token.json"
 $OkTtl = 6 * 3600          # refresh found characters after 6 h
 $ErrTtl = 2 * 3600         # retry not-found / failed lookups after 2 h
 $KeepDays = 14             # forget characters not asked about for 14 days
-$MaxPerPass = 80
+$MaxPerPass = 250
 
 function Log([string]$msg) {
   $line = "{0} {1}" -f (Get-Date).ToString("yyyy-MM-dd HH:mm:ss"), $msg

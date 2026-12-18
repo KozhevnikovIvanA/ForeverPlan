@@ -439,12 +439,13 @@ end
 
 -- role(s) and class of a solo listing; Forever's API shape isn't documented, so try the known variants
 function G.GFMember(rid, log)
-  local role, class, roles
+  local role, class, roles, extra
   if C_LFGList.GetSearchResultPlayerInfo then
     local ok, p = pcall(C_LFGList.GetSearchResultPlayerInfo, rid, 1)
     if log then G.Log("gf player " .. dump(ok and p)) end
     if ok and type(p) == "table" then
       role, class = p.assignedRole, p.classFilename
+      extra = { level = p.level, area = p.areaName }
       local lr = p.lfgRoles
       if type(lr) == "table" then roles = { tank = lr.tank or nil, heal = lr.healer or nil, dps = lr.dps or lr.damage or nil } end
     end
@@ -467,7 +468,7 @@ function G.GFMember(rid, log)
     end
   end
   if role == "NONE" then role = nil end
-  return role, class, roles
+  return role, class, roles, extra
 end
 
 function G.OnGFResults()
@@ -475,6 +476,7 @@ function G.OnGFResults()
   if not ok then G.Log("gf results error " .. tostring(n)); return end
   results = results or {}
   local solo, soloHere, groups, added = 0, 0, 0, 0
+  local listed = {}
   for i, rid in ipairs(results) do
     local okI, info = pcall(C_LFGList.GetSearchResultInfo, rid)
     if okI and info and not info.isDelisted then
@@ -498,18 +500,20 @@ function G.OnGFResults()
         if here then soloHere = soloHere + 1 end
         local full = info.leaderName
         local name = full and G.Short(full)
+        if name then listed[name] = true end
         if name and name ~= UnitName("player") and not G.Members()[name] then
-          local role, class, roles = G.GFMember(rid, i <= 2)
+          local role, class, roles, extra = G.GFMember(rid, i <= 2)
           local isNew = not G.cands[name]
           local c = G.Touch(name, nil, full)
-          c.class = c.class or class
+          c.class = class or c.class
           if roles and next(roles) then c.roles = roles; c.roleFix = true
           elseif GF_ROLE[role or ""] then c.role, c.roleFix = GF_ROLE[role], true end
           c.role = c.role or (roles and (roles.tank and "tank" or roles.heal and "heal" or roles.dps and "dps")) or CLASS_ROLE[class or ""]
           c.src = math.max(c.src or 0, here and 2 or 1)     -- 2 listed for this instance, 1 listed for something else
-          c.level = info.leaderLevel or c.level
+          c.level = (extra and extra.level) or info.leaderLevel or c.level
           local cm = info.comment and info.comment ~= "" and info.comment or nil
-          c.msg = (c.level and ("lvl " .. c.level .. " ") or "") .. (cm or (here and "listed for this" or "listed"))
+          local where = extra and extra.area and extra.area ~= "" and (extra.area .. ": ") or ""
+          c.msg = (c.level and c.level ~= 60 and ("lvl " .. c.level .. " ") or "") .. where .. (cm or (here and "listed for this" or "listed"))
           local k = cm and G.ParseKey(cm:lower())
           if k ~= nil then c.key = k end
           if isNew then added = added + 1 end
@@ -517,9 +521,16 @@ function G.OnGFResults()
       end
     end
   end
+  -- after our own search: people no longer listed (and not contacted) drop off the list
+  local dropped = 0
+  if G.gfT and time() - G.gfT <= 15 then
+    for k, c in pairs(G.cands) do
+      if (c.src == 1 or c.src == 2) and (c.state == "new" or c.state == "noreply") and not listed[k] then G.cands[k] = nil; dropped = dropped + 1 end
+    end
+  end
   G.gf = { n = #results, solo = solo, soloHere = soloHere, groups = groups, t = time() }
   G.Note(("Group Finder: %d new"):format(added))
-  G.Log(("gf results %d, solo %d (%d here), groups here %d, new %d"):format(#results, solo, soloHere, groups, added))
+  G.Log(("gf results %d, solo %d (%d here), groups here %d, new %d, delisted %d"):format(#results, solo, soloHere, groups, added, dropped))
 end
 
 function G.Approve(c)

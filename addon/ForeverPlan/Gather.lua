@@ -3,6 +3,7 @@
 -- (one or a selected batch), replies are read and sorted, and you approve and invite.
 -- Must-haves the addon can't verify (a UBRS key) are only ever claims: they wait for your approval.
 
+local _, ns = ...
 local G = { cands = {}, order = {}, sendQ = {}, keyOk = {}, roleOf = {}, rows = {}, decRows = {} }
 ForeverPlanGather = G
 
@@ -531,7 +532,8 @@ function G.Build()
   G.clrBtn:SetPoint("LEFT", G.postBtn, "RIGHT", 6, 0)
   G.noteFs = Txt(f, "s", 1, 0.5, 0.3); G.noteFs:SetPoint("LEFT", G.clrBtn, "RIGHT", 8, 0); G.noteFs:SetWidth(100)
 
-  f:SetScript("OnShow", function() G.extraBox:SetText(G.DB().extra or ""); G.Fill() end)
+  f:SetScript("OnShow", function() G.extraBox:SetText(G.DB().extra or ""); G.Fill(); if ns and ns.LauncherUpdate then ns.LauncherUpdate() end end)
+  f:SetScript("OnHide", function() if ns and ns.LauncherUpdate then ns.LauncherUpdate() end end)
   f:Hide()
 end
 

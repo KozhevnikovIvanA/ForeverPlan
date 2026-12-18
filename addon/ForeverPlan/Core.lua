@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.58.2"
+local VERSION = "0.59.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8645,99 +8645,6 @@ do
   w.skipBtn:Show()
 end
 
----------------------------------------------------------------- Fish (0.41.1): one button for underpriced Oily Blackmouth
--- One button (key "Fish: next action"). Each click does one thing:
---   Refresh             searches Oily Blackmouth;
---   Buy N               when the last search (under 3 s old) shows more than 1 unit below the limit: asks the
---                       server for the price of all of them except 1, so a cheap unit stays up as bait;
---   Confirm N @ price   buys them (the game always needs this second click for an AH purchase).
--- No sounds, no chat. Limit: /fp fish 50c   (default 50c).
-do
-  local FI = {}
-  ns.FI = FI
-  local ID, FRESH = 6358, 3
-  local function Lim() return (DB.fishLim and DB.fishLim > 0) and DB.fishLim or 50 end
-  -- units below the limit in a fresh search, minus the 1 left as bait
-  function FI.Catch()
-    local s = ns.searchCache and ns.searchCache[ID]
-    if not (s and s.rows and not s.pending) or GetTime() - (s.time or 0) > FRESH then return 0 end
-    local n, lim = 0, Lim()
-    for _, r in ipairs(s.rows) do
-      if r.unit and r.unit < lim then n = n + Others(r) else break end
-    end
-    return math.max(0, n - 1)
-  end
-  function FI.Spend(id, qty, total)
-    if id ~= ID then return end
-    DB.fishLog = DB.fishLog or {}
-    table.insert(DB.fishLog, { t = time(), q = qty or 0, c = total or 0 })
-    while #DB.fishLog > 200 do table.remove(DB.fishLog, 1) end
-  end
-  function FI.Decide()
-    local name = ItemName(ID)
-    if not ns.ahOpen then return { label = "(open the AH)", text = name .. " below " .. money(Lim()) } end
-    local pb, q, qp = ns.pendingBuy, ns.quote, ns.quotePending
-    if pb and pb.itemID == ID then return { label = "Buying...", text = "Waiting for the server." } end
-    if q and q.itemID == ID then
-      local left = C_AuctionHouse.GetQuoteDurationRemaining and C_AuctionHouse.GetQuoteDurationRemaining()
-      if (left and left <= 0) or q.unit >= Lim() then
-        if q.unit >= Lim() then pcall(C_AuctionHouse.CancelCommoditiesPurchase) end
-        ns.quote = nil
-      else
-        return { label = ("Confirm %d @ %s"):format(q.qty, money(math.floor(q.unit))),
-                 text = ("%s: %d for %s in total."):format(name, q.qty, money(q.total)),
-                 run = function()
-                   ns.quote = nil
-                   local sc = ns.searchCache and ns.searchCache[ID]; if sc then sc.time = 0 end
-                   local t0 = GetTime()
-                   ns.fishSt = ns.fishSt or {}
-                   ns.pendingBuy = { st = ns.fishSt, itemID = ID, qty = q.qty, unit = q.unit, t = t0 }
-                   if call(C_AuctionHouse.ConfirmCommoditiesPurchase, ID, q.qty) then
-                     Log(("fish confirm x%d @%d"):format(q.qty, math.floor(q.unit)))
-                     C_Timer.After(20, function() local p = ns.pendingBuy; if p and p.t == t0 then ns.pendingBuy = nil end end)
-                   else ns.pendingBuy = nil end
-                 end }
-      end
-    end
-    if qp and qp.itemID == ID then
-      if GetTime() - (qp.t or 0) > 5 then ns.quotePending = nil else return { label = "(price check...)", text = "" } end
-    end
-    local n = FI.Catch()
-    if n > 0 then
-      return { label = ("Buy %d"):format(n), text = ("%s below %s, leaving 1 up."):format(name, money(Lim())),
-               run = function()
-                 ns.fishSt = ns.fishSt or {}
-                 ns.quotePending = { itemID = ID, qty = n, maxUnit = Lim(), t = GetTime(), st = ns.fishSt }
-                 if not call(C_AuctionHouse.StartCommoditiesPurchase, ID, n) then ns.quotePending = nil end
-               end }
-    end
-    local s = ns.searchCache and ns.searchCache[ID]
-    local lo
-    if s and s.rows then for _, r in ipairs(s.rows) do if Others(r) > 0 then lo = r.unit break end end end
-    return { label = "Refresh", text = ("%s below %s. Cheapest: %s"):format(name, money(Lim()), lo and money(math.floor(lo)) or "-"),
-             run = function() DoSearch(ID) end }
-  end
-  function FI.Command(arg)
-    arg = (arg or ""):lower():gsub("%s", "")
-    if arg == "" then ns.ShowWin("fish", true) return end
-    local g = tonumber(arg:match("([%d%.]+)g")) or 0
-    local sv = tonumber(arg:match("([%d%.]+)s")) or 0
-    local c = tonumber(arg:match("([%d%.]+)c")) or (arg:match("^%d+$") and tonumber(arg)) or 0
-    local v = math.floor(g * 10000 + sv * 100 + c + 0.5)
-    if v <= 0 then P("usage: /fp fish 50c") return end
-    DB.fishLim = v; P("fish: buy " .. ItemName(ID) .. " below " .. money(v)); ns.Refresh()
-  end
-  table.insert(ORDER, "fish")
-  WIN_NAME.fish = "Fish"
-  DEFAULT_POS.fish = { "CENTER", "CENTER", -360, 120 }
-  BINDING_NAME_FOREVERPLAN_FISH = "Fish: next action"
-  function ForeverPlan_Fish() ns.Press("fish") end
-  local w = MakeWin("fish", function() return FI.Decide() end, "ForeverPlanFishButton")
-  w.f:SetSize(300, 110)
-  if w.f.SetBackdropColor then w.f:SetBackdropColor(0.02, 0.04, 0.08, 0.9) end
-  w.doBtn:SetSize(200, 26)
-end
-
 ---------------------------------------------------------------- Snipe (0.42.6): catch cheap herb listings for a flask batch
 -- One button (key "Snipe: next action"); each press does ONE thing:
 --   Refresh <herb>    searches the herb you still need whose last search is oldest;
@@ -12219,7 +12126,9 @@ end
 -- Bright = open, grey = closed. /fp bar shows or hides the bar itself.
 do
   local SHORT = { plan = "Work", proj = "Project", sweep = "Deals", rep = "Rep", herbs = "Herbs", prod = "Products",
-                  writs = "Writs", flips = "Flips", gear = "Gear", repost = "Repost", trade = "Trade", favplan = "Favor", pats = "Patterns", build = "Builder", watch = "Watch", fish = "Fish", meter = "Meter" }
+                  writs = "Writs", flips = "Flips", gear = "Gear", repost = "Repost", trade = "Trade", favplan = "Favor", pats = "Patterns", build = "Builder", watch = "Watch", meter = "Meter" }
+  -- 0.59.0: windows taken off the bar (still reachable with /fp commands)
+  local OFF = { plan = true, sweep = true, rep = true, herbs = true, writs = true, flips = true, pats = true }
   local bar = CreateFrame("Frame", "ForeverPlanLauncher", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
   bar:SetFrameStrata("MEDIUM")
   if bar.SetBackdrop then
@@ -12237,9 +12146,15 @@ do
   bar:SetPoint("TOP", UIParent, "TOP", 0, -8)
   local handle = bar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
   handle:SetPoint("LEFT", 8, 0); handle:SetText("|cff66ccffFP|r")
-  local btns, closeAll = {}, nil
+  local btns, closeAll, grp = {}, nil, nil
+  local function GatherOpen() local G = ForeverPlanGather; return G and G.f and G.f:IsShown() end
   local function Update()
     if not DB then return end
+    if grp then
+      local open = GatherOpen()
+      grp.fs:SetText((open and "|cffffd100" or "|cff777777") .. "Group|r")
+      grp.hl:SetShown(open and true or false)
+    end
     for _, b in ipairs(btns) do
       local w = WIN[b.key]
       local open = w and w.f:IsShown()
@@ -12253,7 +12168,7 @@ do
     local x = 28
     local i = 0
     for _, key in ipairs(ORDER) do
-      if WIN[key] then
+      if WIN[key] and not OFF[key] then
         i = i + 1
         local b = btns[i]
         if not b then
@@ -12289,6 +12204,23 @@ do
         b:Show()
       end
     end
+    -- "Group" opens the group finder (Gather.lua, /fpg)
+    if not grp then
+      grp = CreateFrame("Button", nil, bar)
+      grp:SetHeight(18)
+      grp.hl = grp:CreateTexture(nil, "BACKGROUND"); grp.hl:SetAllPoints(); grp.hl:SetColorTexture(1, 0.82, 0, 0.15)
+      grp.fs = grp:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"); grp.fs:SetPoint("CENTER"); grp.fs:SetText("Group")
+      grp:SetScript("OnClick", function() local G = ForeverPlanGather; if G and G.Toggle then G.Toggle() end; Update() end)
+      grp:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:AddLine("Group finder", 1, 0.82, 0)
+        GameTooltip:AddLine("Build a group from LFG chat and whispers (/fpg).", 0.9, 0.9, 0.9)
+        GameTooltip:Show()
+      end)
+      grp:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+    grp:SetWidth(44); grp:ClearAllPoints(); grp:SetPoint("LEFT", bar, "LEFT", x, 0); grp:Show()
+    x = x + 46
     -- "x" closes every window
     if not closeAll then
       local c = CreateFrame("Button", nil, bar)
@@ -12313,6 +12245,10 @@ do
       for _, k in ipairs(ORDER) do if WIN[k] and k ~= "plan" then WIN[k].f:Hide(); DB.ui.hide[k] = true end end
       if WIN.plan then WIN.plan.f:Show(); DB.ui.hide.plan = false end
       P("windows tidied: use the bar at the top of the screen to open them (right-click = only that one)")
+    end
+    if not DB.ui.v0590 then   -- close the windows that left the bar, once
+      DB.ui.v0590 = true
+      for k in pairs(OFF) do if WIN[k] then WIN[k].f:Hide(); DB.ui.hide[k] = true end end
     end
     if DB.ui.hideBar then bar:Hide() end
     Update()
@@ -12985,7 +12921,6 @@ SlashCmdList.FOREVERPLAN = function(msg)
   elseif verb == "meter" then ns.MT.Command(arg)
   elseif verb == "snipe" then ns.SN.Command(arg)
   elseif verb == "watch" then ns.WT.Command(arg)
-  elseif verb == "fish" then ns.FI.Command(arg)
   elseif verb == "baits" or verb == "bait" then ns.BaitReport()
   elseif msg == "replog" then ns.RepLogPrint()
   elseif msg:match("^rep %d+$") then

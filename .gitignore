@@ -26,3 +26,4 @@ SavedVariables/
 # python
 __pycache__/
 *.pyc
+addon/ForeverPlan/GatherGear.lua

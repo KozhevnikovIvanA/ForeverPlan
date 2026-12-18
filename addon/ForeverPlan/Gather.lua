@@ -180,7 +180,7 @@ function G.OnWhisper(text, sender, guid)
   end
   c.reply, c.replyT = text, time()
   local r, said = G.ParseRole(low, c.class)
-  if said or not c.role then c.role = r end
+  if said then c.role, c.roleFix = r, true elseif not c.role then c.role = r end
   local k = G.ParseKey(low)
   if k ~= nil then c.key = k end
   local kind = G.Classify(low)
@@ -224,6 +224,70 @@ function G.OnSystem(text)
   end
 end
 
+-- ---------- gear ----------
+-- Looked up on the PC by ForeverPlanData\api\fp_gear.ps1 (Battle.net profile API), loaded from GatherGear.lua on /reload.
+-- The API gives no item levels, so gear is judged by role stats summed over the equipped items.
+local CASTER = { MAGE = true, WARLOCK = true }
+local MELEE = { WARRIOR = true, ROGUE = true, HUNTER = true }
+local HYBRID = { PRIEST = true, PALADIN = true, DRUID = true, SHAMAN = true, WARRIOR = true }
+-- points at 0% (fresh 60 in dungeon blues) and 100% (pre-raid best in slot); rough, recalibrate from real lookups
+G.GEAR_REF = { heal = { 250, 800 }, caster = { 150, 500 }, melee = { 800, 1700 }, tank = { 700, 1500 } }
+G.GEAR_LABEL = { heal = "healer", caster = "caster", melee = "melee", tank = "tank" }
+
+function G.GearOf(c)
+  local d = ForeverPlanGatherGear and ForeverPlanGatherGear.chars
+  if not d or not c then return nil end
+  return d[c.full or ""] or d[c.name or ""]
+end
+
+local function gv(e, k) return tonumber(e[k]) or 0 end
+function G.GearPoints(e)
+  local sch = math.max(gv(e, "sch_shadow"), gv(e, "sch_fire"), gv(e, "sch_frost"), gv(e, "sch_arcane"), gv(e, "sch_nature"))
+  return {
+    heal = gv(e, "heal") + 2.5 * gv(e, "mp5") + 0.5 * gv(e, "int") + 0.25 * gv(e, "spi"),
+    caster = gv(e, "sp") + 0.8 * sch + 0.4 * gv(e, "int") + 10 * gv(e, "scrit") + 12 * gv(e, "shit"),
+    melee = gv(e, "ap") + 2 * gv(e, "str") + 2 * gv(e, "agi") + 30 * gv(e, "crit") + 30 * gv(e, "hit"),
+    tank = 1.5 * gv(e, "sta") + 0.06 * gv(e, "arm") + 2.5 * gv(e, "def") + 25 * (gv(e, "dodge") + gv(e, "parry") + gv(e, "block")),
+  }
+end
+local function gpct(x, k) local r = G.GEAR_REF[k]; return math.max(0, math.min(100, (x - r[1]) / (r[2] - r[1]) * 100)) end
+
+-- percent 0-100 for the role, the stat family used, the raw entry
+function G.GearScore(c, role)
+  local e = G.GearOf(c)
+  if not e or tonumber(e.st) ~= 200 then return nil, nil, e end
+  local p = G.GearPoints(e)
+  role = role or c.role
+  local k
+  if role == "heal" then k = "heal" elseif role == "tank" then k = "tank"
+  elseif CASTER[c.class or ""] then k = "caster" elseif MELEE[c.class or ""] then k = "melee"
+  else k = gpct(p.caster, "caster") >= gpct(p.melee, "melee") and "caster" or "melee" end
+  return math.floor(gpct(p[k], k) + 0.5), k, e
+end
+
+-- a hybrid who didn't say their role: read the spec off the gear
+function G.GearRole(c)
+  if not HYBRID[c.class or ""] then return nil end
+  local e = G.GearOf(c)
+  if not e or tonumber(e.st) ~= 200 then return nil end
+  local p, cls = G.GearPoints(e), c.class
+  local best, bestV = "dps", math.max(gpct(p.caster, "caster"), gpct(p.melee, "melee"))
+  if cls ~= "WARRIOR" then local h = gpct(p.heal, "heal"); if h > bestV then best, bestV = "heal", h end end
+  if (cls == "WARRIOR" or cls == "PALADIN" or cls == "DRUID") and (gv(e, "def") >= 20 or gv(e, "shield") > 0) then
+    local t = gpct(p.tank, "tank"); if t >= bestV * 0.8 then best = "tank" end
+  end
+  return best
+end
+
+-- names for the PC lookup, written to SavedVariables on /reload or logout
+function G.GearRequest()
+  local names, seen = {}, {}
+  local function add(n) if n and n ~= "" and not seen[n] then seen[n] = true; names[#names + 1] = n end end
+  for _, c in pairs(G.cands) do add(c.full or c.name) end
+  for n in pairs(G.DB().gearExtra or {}) do add(n) end
+  return table.concat(names, ";")
+end
+
 -- ---------- ranking ----------
 function G.Score(c, need, keyUnmet)
   local why = {}
@@ -242,6 +306,8 @@ function G.Score(c, need, keyUnmet)
   elseif r then
     s = s - 500; why[#why + 1] = ROLE_LABEL[r] .. " full"
   end
+  local gp = G.GearScore(c, r)
+  if gp then s = s + math.floor((gp - 50) * 1.2); why[#why + 1] = "gear " .. gp .. "%" end
   s = s + ({ [0] = 0, 15, 40, 60 })[c.src or 1]
   if c.src == 3 then why[#why + 1] = "whispered you" elseif c.src == 2 then why[#why + 1] = "listed for this" elseif c.src == 1 then why[#why + 1] = "listed, other" elseif c.src == 0 then why[#why + 1] = "near instance" end
   if c.src == 0 and c.guild and c.guild ~= "" then s = s - 10 end
@@ -267,6 +333,7 @@ function G.Rank()
   local keyUnmet = G.T().keyReq and G.DB().keyReq ~= false and keys == 0
   local list = {}
   for _, c in pairs(G.cands) do
+    if not c.roleFix then local gr = G.GearRole(c); if gr then c.role, c.roleGear = gr, true end end
     local s, why = G.Score(c, need, keyUnmet)
     if s then c.score, c.why = s, why; list[#list + 1] = c end
   end
@@ -312,7 +379,7 @@ function G.WhisperSelected()
       G.sendQ[#G.sendQ + 1] = { to = c.full or c.name, msg = G.WhisperText(c) }
       c.state, c.sentT, c.sel = "whispered", time(), nil
       room, sent = room - 1, sent + 1
-      G.Log(("whisper %s [%s] score %d"):format(c.name, c.role or "?", c.score or 0))
+      G.Log(("whisper %s [%s] score %d"):format(c.name, c.role or "?", math.floor(c.score or 0)))
     end
   end
   if sent == 0 then G.Note(room <= 0 and ("Already waiting on %d replies (max %d)"):format(waiting, MAX_WAIT) or "Tick someone first")
@@ -396,7 +463,8 @@ function G.OnGFResults()
           local isNew = not G.cands[name]
           local c = G.Touch(name, nil, full)
           c.class = c.class or class
-          c.role = GF_ROLE[role or ""] or c.role or CLASS_ROLE[class or ""]
+          if GF_ROLE[role or ""] then c.role, c.roleFix = GF_ROLE[role], true end
+          c.role = c.role or CLASS_ROLE[class or ""]
           c.src = math.max(c.src or 0, here and 2 or 1)     -- 2 listed for this instance, 1 listed for something else
           c.level = info.leaderLevel or c.level
           local cm = info.comment and info.comment ~= "" and info.comment or nil
@@ -508,6 +576,57 @@ local function Box(parent, w, getter, setter)
   return eb
 end
 
+local function ago(t)
+  local m = math.floor((time() - (t or time())) / 60)
+  return m < 60 and (m .. "m") or (math.floor(m / 60) .. "h")
+end
+
+function G.GearCell(c)
+  local p, _, e = G.GearScore(c)
+  if p then
+    local col = p >= 70 and "|cff66ff66" or p >= 40 and "|cffffcc00" or "|cffff7744"
+    return col .. p .. "%|r" .. ((tonumber(e.ep) or 0) > 0 and (" |cffa335ee" .. e.ep .. "e|r") or "")
+  end
+  if e then return "|cff888888n/a|r" end
+  return "|cff888888?|r"
+end
+
+function G.GearStatus()
+  local n, known, waiting = 0, 0, 0
+  for _, c in pairs(G.cands) do
+    n = n + 1
+    if G.GearOf(c) then known = known + 1 else waiting = waiting + 1 end
+  end
+  if not ForeverPlanGatherGear then return "|cffffcc00Gear: no data yet|r (PC script, then /reload twice)" end
+  local s = ("Gear %d/%d, data %s old"):format(known, n, ago(ForeverPlanGatherGear.t))
+  if waiting > 0 then s = s .. (" · |cffffcc00%d new: /reload, ~10s, /reload|r"):format(waiting) end
+  return s
+end
+
+local GEAR_KEYS = {
+  heal = { { "heal", "healing" }, { "mp5", "mp5" }, { "int", "int" }, { "spi", "spirit" } },
+  caster = { { "sp", "spell dmg" }, { "sch_shadow", "shadow" }, { "sch_fire", "fire" }, { "sch_frost", "frost" }, { "int", "int" }, { "scrit", "spell crit %" }, { "shit", "spell hit %" } },
+  melee = { { "ap", "AP" }, { "str", "str" }, { "agi", "agi" }, { "crit", "crit %" }, { "hit", "hit %" } },
+  tank = { { "sta", "stam" }, { "arm", "armor" }, { "def", "defense" }, { "dodge", "dodge %" }, { "parry", "parry %" }, { "block", "block %" } },
+}
+function G.GearTip(c)
+  local p, k, e = G.GearScore(c)
+  if p then
+    GameTooltip:AddLine(("Gear %d%% as %s (looked up %s ago): %d epic, %d rare, %d green"):format(p, G.GEAR_LABEL[k], ago(e.t),
+      tonumber(e.ep) or 0, tonumber(e.ra) or 0, tonumber(e.un) or 0), 1, 0.82, 0, true)
+    local parts = {}
+    for _, kv in ipairs(GEAR_KEYS[k]) do local x = tonumber(e[kv[1]]); if x and x ~= 0 then parts[#parts + 1] = kv[2] .. " " .. math.floor(x + 0.5) end end
+    if k ~= "tank" and e.sta then parts[#parts + 1] = "stam " .. math.floor(e.sta) end
+    GameTooltip:AddLine(table.concat(parts, ", "), 0.85, 0.85, 0.85, true)
+    if e.epics and e.epics ~= "" then GameTooltip:AddLine("Epics: " .. e.epics, 0.64, 0.21, 0.93, true) end
+    if c.roleGear then GameTooltip:AddLine("Role guessed from gear (*); click the role to fix it.", 0.6, 0.6, 0.6, true) end
+  elseif e then
+    GameTooltip:AddLine("Gear: not found on the armory (" .. tostring(e.err or e.st) .. ")", 0.6, 0.6, 0.6, true)
+  else
+    GameTooltip:AddLine("Gear: not looked up yet. /reload, wait ~10 s, /reload again.", 0.6, 0.6, 0.6, true)
+  end
+end
+
 function G.Build()
   local f = CreateFrame("Frame", "ForeverPlanGatherFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
   G.f = f
@@ -610,21 +729,23 @@ function G.Build()
   end
 
   -- ranked list
-  local lh = Txt(f, "s", 1, 0.82, 0); lh:SetPoint("TOPLEFT", 12, -204); lh:SetText("Candidates, best first   (tick to whisper; click a role to correct it)")
+  local lh = Txt(f, "s", 1, 0.82, 0); lh:SetPoint("TOPLEFT", 12, -204); lh:SetText("Candidates, best first (tick to whisper; click role to fix)")
+  G.gearT = Txt(f, "s", 0.8, 0.8, 0.8); G.gearT:SetPoint("TOPRIGHT", -12, -204); G.gearT:SetWidth(250); G.gearT:SetJustifyH("RIGHT"); G.gearT:SetWordWrap(false)
   G.listEmpty = Txt(f, "s", 0.55, 0.55, 0.55); G.listEmpty:SetPoint("TOPLEFT", 12, -226); G.listEmpty:SetWidth(590); G.listEmpty:SetJustifyV("TOP")
   for i = 1, 11 do
     local row = CreateFrame("Frame", nil, f); row:SetSize(596, 20); row:SetPoint("TOPLEFT", 12, -204 - i * 20)
     row.chk = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate"); row.chk:SetSize(20, 20); row.chk:SetPoint("LEFT", 0, 0)
     row.chk:SetScript("OnClick", function(s) if row.c then row.c.sel = s:GetChecked() or nil; G.Dirty() end end)
     row.name = Txt(row, "s"); row.name:SetPoint("LEFT", 22, 0); row.name:SetWidth(100); row.name:SetWordWrap(false)
-    row.role = CreateFrame("Button", nil, row); row.role:SetSize(90, 18); row.role:SetPoint("LEFT", 124, 0)
+    row.role = CreateFrame("Button", nil, row); row.role:SetSize(86, 18); row.role:SetPoint("LEFT", 124, 0)
     row.roleT = Txt(row.role, "s"); row.roleT:SetAllPoints()
     row.role:SetScript("OnClick", function()
       local c = row.c; if not c then return end
       local i2 = 1; for k, r in ipairs(ROLES) do if r == c.role then i2 = k end end
-      c.role = ROLES[i2 % 3 + 1]; G.Dirty()
+      c.role, c.roleFix, c.roleGear = ROLES[i2 % 3 + 1], true, nil; G.Dirty()
     end)
-    row.msg = Txt(row, "s", 0.75, 0.75, 0.75); row.msg:SetPoint("LEFT", 218, 0); row.msg:SetWidth(230); row.msg:SetWordWrap(false)
+    row.gear = Txt(row, "s"); row.gear:SetPoint("LEFT", 212, 0); row.gear:SetWidth(46); row.gear:SetWordWrap(false)
+    row.msg = Txt(row, "s", 0.75, 0.75, 0.75); row.msg:SetPoint("LEFT", 262, 0); row.msg:SetWidth(186); row.msg:SetWordWrap(false)
     row.why = Txt(row, "s", 0.55, 0.85, 0.55); row.why:SetPoint("LEFT", 452, 0); row.why:SetWidth(144); row.why:SetWordWrap(false)
     row:EnableMouse(true)
     row:SetScript("OnEnter", function(s)
@@ -632,6 +753,7 @@ function G.Build()
       GameTooltip:SetOwner(s, "ANCHOR_RIGHT")
       GameTooltip:AddLine(s.c.name .. (s.c.class and (" (" .. s.c.class:lower() .. ")") or ""))
       if s.c.msg then GameTooltip:AddLine(s.c.msg, 0.8, 0.8, 0.8, true) end
+      G.GearTip(s.c)
       if s.c.reply then GameTooltip:AddLine("Replied: " .. s.c.reply, 0.6, 1, 0.6, true) end
       GameTooltip:AddLine("Score " .. math.floor(s.c.score or 0) .. ": " .. (s.c.why or ""), 0.6, 0.6, 0.6, true)
       GameTooltip:AddLine("Will be sent: " .. G.WhisperText(s.c), 0.6, 0.8, 1, true)
@@ -734,12 +856,14 @@ function G.Fill()
       row.chk:SetChecked(c.sel and true or false)
       row.name:SetText(c.name)
       local col = (c.score or 0) < 0 and "|cff888888" or "|cffffffff"
-      row.roleT:SetText(col .. (c.class and c.class:sub(1, 1) .. c.class:sub(2):lower() or "?") .. " " .. (ROLE_LABEL[c.role or ""] or "?") .. "|r")
+      row.roleT:SetText(col .. (c.class and c.class:sub(1, 1) .. c.class:sub(2):lower() or "?") .. " " .. (ROLE_LABEL[c.role or ""] or "?") .. (c.roleGear and "*" or "") .. "|r")
+      row.gear:SetText(G.GearCell(c))
       row.msg:SetText(c.msg or c.reply or "")
       row.why:SetText(c.why or "")
       row:Show()
     else row:Hide() end
   end
+  G.gearT:SetText(G.GearStatus())
   G.wsBtn:SetText(("Whisper selected (%d)"):format(nsel))
   local first = list[1]
   G.preview:SetText("Preview: " .. G.WhisperText(first))
@@ -757,14 +881,23 @@ for _, e in ipairs({ "ADDON_LOADED", "PLAYER_LOGOUT", "CHAT_MSG_WHISPER", "CHAT_
                     "LFG_LIST_SEARCH_RESULTS_RECEIVED", "LFG_LIST_SEARCH_FAILED" }) do ev:RegisterEvent(e) end
 ev:SetScript("OnEvent", function(_, e, ...)
   if e == "ADDON_LOADED" then
-    if ... == "ForeverPlan" then G.DB(); C_Timer.NewTicker(5, function() pcall(G.Tick) end) end
+    if ... == "ForeverPlan" then
+      local g = G.DB()
+      -- the list survives a /reload (needed for the gear lookup round trip)
+      if g.cands and g.candsT and time() - g.candsT < 3600 then G.cands, G.roleOf, G.keyOk = g.cands, g.roleOf or {}, g.keyOk or {} end
+      g.cands, g.roleOf, g.keyOk, g.seen = nil, nil, nil, nil
+      local okN, n, r = pcall(function() return UnitFullName("player") end)
+      G.Log(("load: %d candidates kept, gear data %s, self %s/%s"):format((function() local k = 0; for _ in pairs(G.cands) do k = k + 1 end; return k end)(),
+        ForeverPlanGatherGear and ("for " .. (function() local k = 0; for _ in pairs(ForeverPlanGatherGear.chars or {}) do k = k + 1 end; return k end)() .. " chars") or "none",
+        tostring(okN and n), tostring(okN and r)))
+      C_Timer.NewTicker(5, function() pcall(G.Tick) end)
+    end
     return
   end
   if e == "PLAYER_LOGOUT" then
-    -- names seen this session, for the gear lookup on the PC (phase 2)
-    local seen, g = {}, G.DB()
-    for _, c in pairs(G.cands) do seen[#seen + 1] = { n = c.full or c.name, c = c.class, r = c.role, s = c.state, t = c.last } end
-    g.seen = seen
+    local g = G.DB()
+    g.cands, g.candsT, g.roleOf, g.keyOk = G.cands, time(), G.roleOf, G.keyOk
+    g.gearReq = G.GearRequest()
     return
   end
   local ok, err = pcall(function(...)
@@ -782,8 +915,14 @@ ev:SetScript("OnEvent", function(_, e, ...)
 end)
 
 SLASH_FOREVERPLANGATHER1 = "/fpg"
-SlashCmdList.FOREVERPLANGATHER = function(msg)
-  msg = (msg or ""):lower()
+SlashCmdList.FOREVERPLANGATHER = function(raw)
+  raw = raw or ""
+  local msg = raw:lower()
+  local gn = raw:match("^%s*[Gg][Ee][Aa][Rr]%s+(%S+)")
+  if gn then
+    local g = G.DB(); g.gearExtra = g.gearExtra or {}; g.gearExtra[gn] = true
+    print("ForeverPlan Gather: " .. gn .. " will be looked up after /reload"); return
+  end
   if msg == "reset" then G.cands, G.roleOf, G.keyOk = {}, {}, {}; G.Dirty(); print("ForeverPlan Gather: list cleared"); return end
   G.Toggle()
 end

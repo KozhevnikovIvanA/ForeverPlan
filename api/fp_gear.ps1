@@ -32,6 +32,7 @@ $OkTtl = 6 * 3600          # refresh found characters after 6 h
 $ErrTtl = 2 * 3600         # retry not-found / failed lookups after 2 h
 $KeepDays = 14             # forget characters not asked about for 14 days
 $MaxPerPass = 250
+$ParseVer = 3              # bump when stat parsing changes: cached entries from older parsing are looked up again
 
 function Log([string]$msg) {
   $line = "{0} {1}" -f (Get-Date).ToString("yyyy-MM-dd HH:mm:ss"), $msg
@@ -123,10 +124,13 @@ function Get-Slug([string]$name) {
 $StatMap = @{
   STAMINA = "sta"; INTELLECT = "int"; SPIRIT = "spi"; STRENGTH = "str"; AGILITY = "agi"
   ARMOR = "arm"; BONUS_ARMOR = "arm"; DEFENSE_SKILL = "def"; DEFENSE_SKILL_RATING = "def"; DEFENSE = "def"
-  SPELL_POWER = "sp"; SPELL_DAMAGE = "sp"; HEALING = "heal"; BONUS_HEALING = "heal"
+  SPELL_DAMAGE = "sp"; SPELL_DAMAGE_DONE = "sp"; HEALING = "heal"; BONUS_HEALING = "heal"; SPELL_HEALING_DONE = "heal"
   ATTACK_POWER = "ap"; RANGED_ATTACK_POWER = "ap"; MANA_REGENERATION = "mp5"; MANA_REGEN = "mp5"
   CRIT_RATING = "crit"; CRIT = "crit"; HIT_RATING = "hit"; HIT = "hit"
   SPELL_CRIT_RATING = "scrit"; SPELL_CRIT = "scrit"; SPELL_HIT_RATING = "shit"; SPELL_HIT = "shit"
+  EXTRA_ARMOR = "arm"; ATTACK_POWER_RATING = "ap"
+  BONUS_STAT_SHADOW_DAMAGE_DONE = "sch_shadow"; BONUS_STAT_FIRE_DAMAGE_DONE = "sch_fire"; BONUS_STAT_FROST_DAMAGE_DONE = "sch_frost"
+  BONUS_STAT_ARCANE_DAMAGE_DONE = "sch_arcane"; BONUS_STAT_NATURE_DAMAGE_DONE = "sch_nature"; BONUS_STAT_HOLY_DAMAGE_DONE = "sch_holy"
   DODGE_RATING = "dodge"; DODGE = "dodge"; PARRY_RATING = "parry"; PARRY = "parry"; BLOCK_RATING = "block"; BLOCK = "block"
 }
 $script:Unknown = @{}
@@ -142,7 +146,7 @@ function Parse-Text($s, [string]$t) {
   elseif (($m = [regex]::Match($t, 'damage and healing done by magical spells and effects by up to (\d+)', $o)).Success) { Add-To $s "sp" $m.Groups[1].Value; Add-To $s "heal" $m.Groups[1].Value }
   elseif (($m = [regex]::Match($t, 'healing done by (?:spells and effects )?(?:by )?up to (\d+)', $o)).Success) { Add-To $s "heal" $m.Groups[1].Value }
   elseif (($m = [regex]::Match($t, '\+(\d+) (?:Spell Damage and Healing|Healing and Spell Damage|Spell Power)', $o)).Success) { Add-To $s "sp" $m.Groups[1].Value; Add-To $s "heal" $m.Groups[1].Value }
-  elseif (($m = [regex]::Match($t, '\+(\d+) Healing|Healing (?:Power|Spells) \+(\d+)', $o)).Success) { Add-To $s "heal" ($m.Groups[1].Value + $m.Groups[2].Value) }
+  elseif (($m = [regex]::Match($t, '\+(\d+) (?:Spell )?Healing|Healing (?:Power|Spells) \+(\d+)', $o)).Success) { Add-To $s "heal" ($m.Groups[1].Value + $m.Groups[2].Value) }
   elseif (($m = [regex]::Match($t, '\+(\d+) Spell Damage', $o)).Success) { Add-To $s "sp" $m.Groups[1].Value }
   $m = [regex]::Match($t, 'damage done by (Shadow|Fire|Frost|Arcane|Nature|Holy) spells and effects by up to (\d+)', $o)
   if ($m.Success) { Add-To $s ("sch_" + $m.Groups[1].Value.ToLower()) $m.Groups[2].Value }
@@ -163,7 +167,12 @@ function Parse-Text($s, [string]$t) {
   $m = [regex]::Match($t, 'dodge an attack by (\d+)%', $o); if ($m.Success) { Add-To $s "dodge" $m.Groups[1].Value }
   $m = [regex]::Match($t, 'parry an attack by (\d+)%', $o); if ($m.Success) { Add-To $s "parry" $m.Groups[1].Value }
   $m = [regex]::Match($t, 'block attacks with a shield by (\d+)%', $o); if ($m.Success) { Add-To $s "block" $m.Groups[1].Value }
-  # enchants written as "+8 Stamina", "+4 All Stats", "+100 Armor"
+  # enchants written as "Damage Spells +4", "Intellect +8", "Armor +70" (Forever) or "+8 Stamina", "+4 All Stats"
+  $m = [regex]::Match($t, 'Damage Spells \+(\d+)', $o); if ($m.Success) { Add-To $s "sp" $m.Groups[1].Value }
+  foreach ($mm in [regex]::Matches($t, '(Stamina|Intellect|Spirit|Strength|Agility|Armor) \+(\d+)', $o)) {
+    $k = @{ stamina = "sta"; intellect = "int"; spirit = "spi"; strength = "str"; agility = "agi"; armor = "arm" }[$mm.Groups[1].Value.ToLower()]
+    Add-To $s $k $mm.Groups[2].Value
+  }
   foreach ($mm in [regex]::Matches($t, '^\+(\d+) (Stamina|Intellect|Spirit|Strength|Agility|Armor)$', $o)) {
     $k = @{ stamina = "sta"; intellect = "int"; spirit = "spi"; strength = "str"; agility = "agi"; armor = "arm" }[$mm.Groups[2].Value.ToLower()]
     Add-To $s $k $mm.Groups[1].Value
@@ -191,8 +200,10 @@ function Get-GearStats($j) {
     foreach ($st in @($it.stats)) {
       if (-not $st -or $st.is_negated) { continue }
       $ty = "$($st.type.type)"
-      if ($StatMap.ContainsKey($ty)) { Add-To $s $StatMap[$ty] $st.value }
-      elseif ($ty -notmatch 'RESISTANCE') { $script:Unknown[$ty] = "$($st.display.display_string)"; Parse-Text $s "$($st.display.display_string)" }
+      if ($ty -eq "SPELL_POWER") { Add-To $s "sp" $st.value; Add-To $s "heal" $st.value }      # Forever: spell power = damage and healing
+      elseif ($StatMap.ContainsKey($ty)) { Add-To $s $StatMap[$ty] $st.value }
+      elseif ($ty -match 'RESISTANCE|_VS_|_SKILL|BLOCK_VALUE|HEALTH_REGEN|PENETRATION|EXPERTISE|PHYSICAL_DAMAGE') { }   # not used for scoring
+      else { $script:Unknown[$ty] = "$($st.display.display_string)"; Parse-Text $s "$($st.display.display_string)" }
     }
     foreach ($sp in @($it.spells)) { if ($sp) { Parse-Text $s "$($sp.description)" } }
     foreach ($en in @($it.enchantments)) { if ($en) { Parse-Text $s "$($en.display_string)" } }
@@ -237,7 +248,7 @@ function Write-Lua($c) {
 
 function Lookup([string]$name, [switch]$SaveRaw) {
   $slug = Get-Slug $name
-  $e = [ordered]@{ t = (Now); asked = (Now) }
+  $e = [ordered]@{ t = (Now); asked = (Now); v = $ParseVer }
   if ($name -notmatch '[-\s]') { $e.st = 400; $e.err = "no surname in name"; return [pscustomobject]$e }
   $r = Invoke-Profile "/profile/wow/character/$slug/equipment"
   $e.st = $r.status
@@ -280,7 +291,7 @@ function Run-Pass($names) {
     $e = $cache[$n]
     if ($e) { $e | Add-Member -NotePropertyName asked -NotePropertyValue $now -Force }
     $ttl = if ($e -and $e.st -eq 200) { $OkTtl } else { $ErrTtl }
-    if ($e -and ($now - [long]$e.t) -lt $ttl) { continue }
+    if ($e -and ($now - [long]$e.t) -lt $ttl -and [int]$e.v -eq $ParseVer) { continue }
     if ($fetched -ge $MaxPerPass) { break }
     $e = Lookup $n
     $cache[$n] = $e

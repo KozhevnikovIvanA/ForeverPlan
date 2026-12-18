@@ -884,7 +884,7 @@ function G.Build()
     local cb = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate"); cb:SetSize(20, 20); cb:SetPoint("TOPLEFT", rx, -199)
     cb:SetScript("OnClick", function(b)
       local g = G.DB(); g.fRole = g.fRole or {}
-      g.fRole[r] = (not b:GetChecked()) and false or nil
+      if b:GetChecked() then g.fRole[r] = nil else g.fRole[r] = false end
       G.off = 0; G.Dirty()
     end)
     cb:SetScript("OnEnter", function(b) GameTooltip:SetOwner(b, "ANCHOR_TOP"); GameTooltip:AddLine("Show " .. ROLE_LABEL[r] .. "s", 1, 1, 1); GameTooltip:AddLine("Untick to hide them. Someone listed for several roles shows if any of them is ticked.", 0.9, 0.9, 0.9, true); GameTooltip:Show() end)

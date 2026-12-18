@@ -394,12 +394,24 @@ function G.Rank()
   local _, _, keys = G.Filled()
   local keyUnmet = G.T().keyReq and G.DB().keyReq ~= false and keys == 0
   local list = {}
+  local g = G.DB()
+  -- filters: level 60 only; distinct class = no class already in the group (or invited)
+  local have = {}
+  if g.fDistinct then
+    for _, unit in pairs(G.Members()) do local _, cl = UnitClass(unit); if cl then have[cl] = true end end
+    for _, c in pairs(G.cands) do if c.state == "invited" and c.class then have[c.class] = true end end
+  end
+  G.hidden = 0
   for _, c in pairs(G.cands) do
+    local hide = (g.f60 and c.level and c.level < 60) or (g.fDistinct and c.class and have[c.class])
+    if hide and c.state ~= "decision" then if c.state == "new" or c.state == "noreply" then G.hidden = G.hidden + 1 end
+    else
     if c.roles and not c.roleUser then
       for _, r in ipairs(ROLES) do if c.roles[r] and need[r] and need[r] > 0 then c.role = r; break end end
     elseif not c.roleFix then local gr = G.GearRole(c); if gr then c.role, c.roleGear = gr, true end end
     local s, why = G.Score(c, need, keyUnmet)
     if s then c.score, c.why = s, why; list[#list + 1] = c end
+    end
   end
   table.sort(list, function(a, b) return a.score > b.score end)
   G.order = list
@@ -819,7 +831,18 @@ function G.Build()
   -- ranked list: columns
   local COL = { chk = 0, role = 24, name = 108, class = 258, gear = 326, stat = 380, ep = 456, note = 490, why = 618, inv = 706 }
   local lh = Txt(f, "s", 1, 0.82, 0); lh:SetPoint("TOPLEFT", 12, -204); lh:SetText("Candidates, best first")
-  G.gearT = Txt(f, "s", 0.8, 0.8, 0.8); G.gearT:SetPoint("TOPRIGHT", -14, -204); G.gearT:SetWidth(420); G.gearT:SetJustifyH("RIGHT"); G.gearT:SetWordWrap(false)
+  local function Filter(key, label, x, tip)
+    local cb = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate"); cb:SetSize(20, 20); cb:SetPoint("TOPLEFT", x, -199)
+    cb:SetScript("OnClick", function(b) G.DB()[key] = b:GetChecked() and true or nil; G.Dirty() end)
+    cb:SetScript("OnEnter", function(b) GameTooltip:SetOwner(b, "ANCHOR_TOP"); GameTooltip:AddLine(tip, 1, 1, 1, true); GameTooltip:Show() end)
+    cb:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    local t = Txt(f, "s"); t:SetPoint("LEFT", cb, "RIGHT", 0, 0); t:SetText(label)
+    return cb
+  end
+  G.f60Chk = Filter("f60", "60 only", 160, "Hide players below level 60.")
+  G.fDistChk = Filter("fDistinct", "Distinct class", 240, "Hide classes already in your group, or already invited.")
+  G.hiddenT = Txt(f, "s", 0.6, 0.6, 0.6); G.hiddenT:SetPoint("TOPLEFT", 345, -204)
+  G.gearT = Txt(f, "s", 0.8, 0.8, 0.8); G.gearT:SetPoint("TOPRIGHT", -14, -204); G.gearT:SetWidth(330); G.gearT:SetJustifyH("RIGHT"); G.gearT:SetWordWrap(false)
   local hdr = CreateFrame("Frame", nil, f); hdr:SetSize(760, 18); hdr:SetPoint("TOPLEFT", 12, -220)
   local hbg = hdr:CreateTexture(nil, "BACKGROUND"); hbg:SetAllPoints(); hbg:SetColorTexture(1, 1, 1, 0.08)
   for _, h in ipairs({ { "role", "Role (click)" }, { "name", "Name" }, { "class", "Class" }, { "gear", "Avg ilvl" }, { "stat", "Main stat" }, { "ep", "Epic" }, { "note", "Listing" }, { "why", "Why" } }) do
@@ -977,6 +1000,8 @@ function G.Fill()
     else row:Hide() end
   end
   G.gearT:SetText(G.GearStatus())
+  G.f60Chk:SetChecked(g.f60 and true or false); G.fDistChk:SetChecked(g.fDistinct and true or false)
+  G.hiddenT:SetText((G.hidden or 0) > 0 and ("(" .. G.hidden .. " hidden)") or "")
   G.wsBtn:SetText(("Whisper selected (%d)"):format(nsel))
   local first = list[1]
   G.preview:SetText("Preview: " .. G.WhisperText(first))

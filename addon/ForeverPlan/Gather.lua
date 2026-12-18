@@ -30,6 +30,26 @@ local CLASS_ROLE = { WARRIOR = "dps", ROGUE = "dps", MAGE = "dps", WARLOCK = "dp
                      PRIEST = "heal", PALADIN = "heal", DRUID = "heal", SHAMAN = "heal" }
 local ROLES = { "tank", "heal", "dps" }
 local ROLE_LABEL = { tank = "Tank", heal = "Healer", dps = "DPS" }
+local ROLE_RGB = { tank = { 0.35, 0.65, 1 }, heal = { 0.3, 1, 0.45 }, dps = { 1, 0.42, 0.35 } }
+local ROLE_HEX = { tank = "|cff59a6ff", heal = "|cff4dff73", dps = "|cffff6b59" }
+local ROLE_BLIZ = { tank = "TANK", heal = "HEALER", dps = "DAMAGER" }
+local function RoleText(r) return r and (ROLE_HEX[r] .. ROLE_LABEL[r] .. "|r") or "|cff888888?|r" end
+local function ClassText(class)
+  if not class then return "|cff888888?|r" end
+  local col = RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
+  local nm = class:sub(1, 1) .. class:sub(2):lower()
+  return col and ("|cff%02x%02x%02x%s|r"):format(col.r * 255, col.g * 255, col.b * 255, nm) or nm
+end
+local function SetRoleIcon(tex, r)
+  if not r then tex:Hide(); return end
+  tex:Show()
+  if GetTexCoordsForRoleSmallCircle then
+    tex:SetTexture("Interface\\LFGFrame\\UI-LFG-ICON-PORTRAITROLES")
+    tex:SetTexCoord(GetTexCoordsForRoleSmallCircle(ROLE_BLIZ[r]))
+  else
+    tex:SetColorTexture(ROLE_RGB[r][1], ROLE_RGB[r][2], ROLE_RGB[r][3], 0.9)
+  end
+end
 local WAIT_S, INVITE_S, MAX_WAIT = 120, 90, 6
 
 -- ---------- state ----------
@@ -601,10 +621,11 @@ function G.GearCell(c)
   local p, _, e = G.GearScore(c)
   if p then
     local col = p >= 70 and "|cff66ff66" or p >= 40 and "|cffffcc00" or "|cffff7744"
-    return col .. p .. "%|r" .. ((tonumber(e.ep) or 0) > 0 and (" |cffa335ee" .. e.ep .. "e|r") or "")
+    local ep = tonumber(e.ep) or 0
+    return col .. p .. "%|r", ep > 0 and tostring(ep) or "|cff555555-|r"
   end
-  if e then return "|cff888888n/a|r" end
-  return "|cff888888?|r"
+  if e then return "|cff888888n/a|r", "" end
+  return "|cff888888...|r", ""
 end
 
 function G.GearStatus()
@@ -646,7 +667,7 @@ end
 function G.Build()
   local f = CreateFrame("Frame", "ForeverPlanGatherFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
   G.f = f
-  f:SetSize(620, 540)
+  f:SetSize(784, 600)
   f:SetPoint("CENTER")
   f:SetFrameStrata("MEDIUM")
   if f.SetBackdrop then
@@ -720,47 +741,62 @@ function G.Build()
 
   -- row 3: where people come from
   G.gfBtn = Btn(f, 150, 20, "Search Group Finder", G.GFSearch); G.gfBtn:SetPoint("TOPLEFT", 12, -82)
-  G.srcT = Txt(f, "s", 0.8, 0.8, 0.8); G.srcT:SetPoint("LEFT", G.gfBtn, "RIGHT", 10, 0); G.srcT:SetWidth(430); G.srcT:SetWordWrap(false)
+  G.srcT = Txt(f, "s", 0.8, 0.8, 0.8); G.srcT:SetPoint("LEFT", G.gfBtn, "RIGHT", 10, 0); G.srcT:SetWidth(590); G.srcT:SetWordWrap(false)
 
   -- decisions
   local dh = Txt(f, "s", 1, 0.82, 0); dh:SetPoint("TOPLEFT", 12, -112); dh:SetText("Replied: needs your decision")
   G.decEmpty = Txt(f, "s", 0.55, 0.55, 0.55); G.decEmpty:SetPoint("TOPLEFT", 12, -130)
   G.decEmpty:SetText("Replies to your whispers appear here.")
   for i = 1, 4 do
-    local row = CreateFrame("Frame", nil, f); row:SetSize(596, 22); row:SetPoint("TOPLEFT", 12, -106 - i * 22)
-    row.t = Txt(row, "s"); row.t:SetPoint("LEFT", 0, 0); row.t:SetWidth(410); row.t:SetWordWrap(false)
+    local row = CreateFrame("Frame", nil, f); row:SetSize(760, 22); row:SetPoint("TOPLEFT", 12, -106 - i * 22)
+    row.t = Txt(row, "s"); row.t:SetPoint("LEFT", 0, 0); row.t:SetWidth(570); row.t:SetWordWrap(false)
     row.ok = Btn(row, 120, 20, "Approve and invite", function() if row.c then G.Approve(row.c) end end)
-    row.ok:SetPoint("LEFT", 414, 0)
+    row.ok:SetPoint("LEFT", 576, 0)
     row.no = Btn(row, 60, 20, "Reject", function() if row.c then G.Reject(row.c) end end)
     row.no:SetPoint("LEFT", row.ok, "RIGHT", 2, 0)
     G.decRows[i] = row
   end
 
-  -- ranked list
-  local lh = Txt(f, "s", 1, 0.82, 0); lh:SetPoint("TOPLEFT", 12, -204); lh:SetText("Candidates, best first (tick to whisper; click role to fix)")
-  G.gearT = Txt(f, "s", 0.8, 0.8, 0.8); G.gearT:SetPoint("TOPRIGHT", -12, -204); G.gearT:SetWidth(250); G.gearT:SetJustifyH("RIGHT"); G.gearT:SetWordWrap(false)
-  G.listEmpty = Txt(f, "s", 0.55, 0.55, 0.55); G.listEmpty:SetPoint("TOPLEFT", 12, -226); G.listEmpty:SetWidth(590); G.listEmpty:SetJustifyV("TOP")
-  for i = 1, 11 do
-    local row = CreateFrame("Frame", nil, f); row:SetSize(596, 20); row:SetPoint("TOPLEFT", 12, -204 - i * 20)
-    row.chk = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate"); row.chk:SetSize(20, 20); row.chk:SetPoint("LEFT", 0, 0)
+  -- ranked list: columns
+  local COL = { chk = 0, role = 24, name = 108, class = 262, gear = 336, ep = 388, note = 428, why = 620 }
+  local lh = Txt(f, "s", 1, 0.82, 0); lh:SetPoint("TOPLEFT", 12, -204); lh:SetText("Candidates, best first")
+  G.gearT = Txt(f, "s", 0.8, 0.8, 0.8); G.gearT:SetPoint("TOPRIGHT", -14, -204); G.gearT:SetWidth(420); G.gearT:SetJustifyH("RIGHT"); G.gearT:SetWordWrap(false)
+  local hdr = CreateFrame("Frame", nil, f); hdr:SetSize(760, 18); hdr:SetPoint("TOPLEFT", 12, -220)
+  local hbg = hdr:CreateTexture(nil, "BACKGROUND"); hbg:SetAllPoints(); hbg:SetColorTexture(1, 1, 1, 0.08)
+  for _, h in ipairs({ { "role", "Role (click)" }, { "name", "Name" }, { "class", "Class" }, { "gear", "Gear" }, { "ep", "Epic" }, { "note", "Listing" }, { "why", "Why this rank" } }) do
+    local t = Txt(hdr, "s", 0.7, 0.7, 0.7); t:SetPoint("LEFT", COL[h[1]] + 2, 0); t:SetText(h[2])
+  end
+  G.listEmpty = Txt(f, "s", 0.55, 0.55, 0.55); G.listEmpty:SetPoint("TOPLEFT", 14, -246); G.listEmpty:SetWidth(740); G.listEmpty:SetJustifyV("TOP")
+  for i = 1, 10 do
+    local row = CreateFrame("Frame", nil, f); row:SetSize(760, 22); row:SetPoint("TOPLEFT", 12, -218 - i * 22)
+    row.bg = row:CreateTexture(nil, "BACKGROUND"); row.bg:SetAllPoints(); row.bg:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.04 or 0)
+    row.hl = row:CreateTexture(nil, "HIGHLIGHT"); row.hl:SetAllPoints(); row.hl:SetColorTexture(1, 0.82, 0, 0.10)
+    row.chk = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate"); row.chk:SetSize(22, 22); row.chk:SetPoint("LEFT", COL.chk, 0)
     row.chk:SetScript("OnClick", function(s) if row.c then row.c.sel = s:GetChecked() or nil; G.Dirty() end end)
-    row.name = Txt(row, "s"); row.name:SetPoint("LEFT", 22, 0); row.name:SetWidth(100); row.name:SetWordWrap(false)
-    row.role = CreateFrame("Button", nil, row); row.role:SetSize(86, 18); row.role:SetPoint("LEFT", 124, 0)
-    row.roleT = Txt(row.role, "s"); row.roleT:SetAllPoints()
+    row.role = CreateFrame("Button", nil, row); row.role:SetSize(80, 20); row.role:SetPoint("LEFT", COL.role, 0)
+    row.roleI = row.role:CreateTexture(nil, "ARTWORK"); row.roleI:SetSize(18, 18); row.roleI:SetPoint("LEFT", 0, 0)
+    row.roleT = Txt(row.role, "m"); row.roleT:SetPoint("LEFT", 21, 0); row.roleT:SetWidth(60); row.roleT:SetWordWrap(false)
     row.role:SetScript("OnClick", function()
       local c = row.c; if not c then return end
       local i2 = 1; for k, r in ipairs(ROLES) do if r == c.role then i2 = k end end
       c.role, c.roleFix, c.roleGear, c.roleUser = ROLES[i2 % 3 + 1], true, nil, true; G.Dirty()
     end)
-    row.gear = Txt(row, "s"); row.gear:SetPoint("LEFT", 212, 0); row.gear:SetWidth(46); row.gear:SetWordWrap(false)
-    row.msg = Txt(row, "s", 0.75, 0.75, 0.75); row.msg:SetPoint("LEFT", 262, 0); row.msg:SetWidth(186); row.msg:SetWordWrap(false)
-    row.why = Txt(row, "s", 0.55, 0.85, 0.55); row.why:SetPoint("LEFT", 452, 0); row.why:SetWidth(144); row.why:SetWordWrap(false)
+    row.name = Txt(row, "m"); row.name:SetPoint("LEFT", COL.name, 0); row.name:SetWidth(150); row.name:SetWordWrap(false)
+    row.class = Txt(row, "s"); row.class:SetPoint("LEFT", COL.class, 0); row.class:SetWidth(70); row.class:SetWordWrap(false)
+    row.gear = Txt(row, "m"); row.gear:SetPoint("LEFT", COL.gear, 0); row.gear:SetWidth(48); row.gear:SetJustifyH("RIGHT"); row.gear:SetWordWrap(false)
+    row.ep = Txt(row, "s", 0.64, 0.21, 0.93); row.ep:SetPoint("LEFT", COL.ep, 0); row.ep:SetWidth(30); row.ep:SetJustifyH("CENTER")
+    row.msg = Txt(row, "s", 0.78, 0.78, 0.78); row.msg:SetPoint("LEFT", COL.note, 0); row.msg:SetWidth(186); row.msg:SetWordWrap(false)
+    row.why = Txt(row, "s", 0.55, 0.85, 0.55); row.why:SetPoint("LEFT", COL.why, 0); row.why:SetWidth(138); row.why:SetWordWrap(false)
     row:EnableMouse(true)
     row:SetScript("OnEnter", function(s)
       if not s.c then return end
       GameTooltip:SetOwner(s, "ANCHOR_RIGHT")
       GameTooltip:AddLine(s.c.name .. (s.c.class and (" (" .. s.c.class:lower() .. ")") or ""))
       if s.c.msg then GameTooltip:AddLine(s.c.msg, 0.8, 0.8, 0.8, true) end
+      if s.c.roles then
+        local l = {}; for _, r in ipairs(ROLES) do if s.c.roles[r] then l[#l + 1] = RoleText(r) end end
+        GameTooltip:AddLine("Listed as: " .. table.concat(l, ", "), 0.8, 0.8, 0.8)
+      end
       G.GearTip(s.c)
       if s.c.reply then GameTooltip:AddLine("Replied: " .. s.c.reply, 0.6, 1, 0.6, true) end
       GameTooltip:AddLine("Score " .. math.floor(s.c.score or 0) .. ": " .. (s.c.why or ""), 0.6, 0.6, 0.6, true)
@@ -773,10 +809,10 @@ function G.Build()
 
   -- messages (editable): {name} {dungeon} {extra} {key} {need} {keyprio}
   local wl = Txt(f, "s", 0.6, 0.6, 0.6); wl:SetPoint("BOTTOMLEFT", 12, 72); wl:SetText("Whisper")
-  G.wBox = Box(f, 480, function() return G.DB().wtpl or G.DEF_W end, function(v) G.DB().wtpl = (v ~= "" and v ~= G.DEF_W) and v or nil end)
+  G.wBox = Box(f, 640, function() return G.DB().wtpl or G.DEF_W end, function(v) G.DB().wtpl = (v ~= "" and v ~= G.DEF_W) and v or nil end)
   G.wBox:SetPoint("BOTTOMLEFT", 70, 68)
   G.wReset = Btn(f, 50, 18, "Reset", function() G.DB().wtpl = nil; G.wBox.Reload(); G.Dirty() end); G.wReset:SetPoint("LEFT", G.wBox, "RIGHT", 4, 0)
-  G.preview = Txt(f, "s", 0.55, 0.75, 1); G.preview:SetPoint("BOTTOMLEFT", 12, 42); G.preview:SetWidth(596); G.preview:SetWordWrap(false)
+  G.preview = Txt(f, "s", 0.55, 0.75, 1); G.preview:SetPoint("BOTTOMLEFT", 12, 42); G.preview:SetWidth(760); G.preview:SetWordWrap(false)
 
   -- actions
   G.wsBtn = Btn(f, 170, 22, "", G.WhisperSelected); G.wsBtn:SetPoint("BOTTOMLEFT", 12, 12)
@@ -813,10 +849,9 @@ function G.Fill()
   for _, w in ipairs({ G.keyChk, G.keyLbl, G.selfKeyChk, G.selfKeyLbl }) do w:SetShown(t.keyReq and true or false) end
   for _, r in ipairs(ROLES) do
     local done = f[r] >= slots[r]
-    G.roleBtns[r]:SetText(("%s %d/%d%s"):format(ROLE_LABEL[r], f[r], slots[r], p[r] > 0 and (" +" .. p[r]) or ""))
-    local fs = G.roleBtns[r]:GetFontString(); if fs then fs:SetTextColor(done and 0.4 or 1, done and 1 or 0.82, done and 0.4 or 0) end
+    G.roleBtns[r]:SetText(("%s%s|r %d/%d%s"):format(ROLE_HEX[r], ROLE_LABEL[r], f[r], slots[r], p[r] > 0 and (" +" .. p[r]) or "") .. (done and "  |cff66ff66ok|r" or ""))
   end
-  G.meBtn:SetText("Me: " .. ROLE_LABEL[g.selfRole])
+  G.meBtn:SetText("Me: " .. RoleText(g.selfRole))
   local st = {}
   if keyOn then st[#st + 1] = keys > 0 and "|cff66ff66key ok|r" or "|cffffcc00no key yet|r" end
   st[#st + 1] = ("waiting %d/%d"):format(waiting, MAX_WAIT)
@@ -840,7 +875,7 @@ function G.Fill()
     if c then
       local tag = c.kind == "yes" and "|cff66ff66yes|r" or c.kind == "question" and "|cffffcc00question|r" or "|cffaaaaaaunclear|r"
       local keyTag = c.key and "  |cffffcc00claims key|r" or ""
-      row.t:SetText(("%s  %s %s  %s: \"%s\"%s"):format(c.name, (c.class or "?"):lower(), ROLE_LABEL[c.role or "dps"] or "?", tag, c.reply or "", keyTag))
+      row.t:SetText(("%s  %s %s  %s %s: \"%s\"%s"):format(c.name, ClassText(c.class), RoleText(c.role), (G.GearCell(c)), tag, c.reply or "", keyTag))
       row:Show()
     else row:Hide() end
   end
@@ -859,10 +894,18 @@ function G.Fill()
     row.c = c
     if c then
       row.chk:SetChecked(c.sel and true or false)
-      row.name:SetText(c.name)
-      local col = (c.score or 0) < 0 and "|cff888888" or "|cffffffff"
-      row.roleT:SetText(col .. (c.class and c.class:sub(1, 1) .. c.class:sub(2):lower() or "?") .. " " .. (ROLE_LABEL[c.role or ""] or "?") .. (c.roleGear and "*" or "") .. "|r")
-      row.gear:SetText(G.GearCell(c))
+      local dim = (c.score or 0) < 0
+      row.name:SetText(dim and ("|cff888888" .. c.name .. "|r") or c.name)
+      SetRoleIcon(row.roleI, c.role)
+      local extra = ""
+      if c.roles then
+        local n = 0; for _, r in ipairs(ROLES) do if c.roles[r] then n = n + 1 end end
+        if n > 1 then extra = " |cffaaaaaa+" .. (n - 1) .. "|r" end
+      end
+      row.roleT:SetText(RoleText(c.role) .. (c.roleGear and "|cffaaaaaa*|r" or "") .. extra)
+      row.class:SetText(ClassText(c.class))
+      local gtxt, etxt = G.GearCell(c)
+      row.gear:SetText(gtxt); row.ep:SetText(etxt)
       row.msg:SetText(c.msg or c.reply or "")
       row.why:SetText(c.why or "")
       row:Show()

@@ -575,6 +575,15 @@ function G.OnGFResults()
           c.src = math.max(c.src or 0, here and 2 or 1)     -- 2 listed for this instance, 1 listed for something else
           c.level = (extra and extra.level) or info.leaderLevel or c.level
           local cm = info.comment and info.comment ~= "" and info.comment or nil
+          -- what they signed up for and what they wrote, for the tooltip
+          local names = {}
+          for _, a in ipairs(acts) do
+            local okA, ai = pcall(C_LFGList.GetActivityInfoTable, a)
+            names[#names + 1] = okA and ai and (ai.fullName or ai.shortName) or ("activity " .. tostring(a))
+          end
+          c.acts = table.concat(names, ", ")
+          c.note = cm
+          c.title = info.name and info.name ~= "" and info.name or nil
           local where = extra and extra.area and extra.area ~= "" and (extra.area .. ": ") or ""
           c.msg = (c.level and c.level ~= 60 and ("lvl " .. c.level .. " ") or "") .. where .. (cm or (here and "listed for this" or "listed"))
           local k = cm and G.ParseKey(cm:lower())
@@ -844,7 +853,11 @@ function G.Build()
       if not s.c then return end
       GameTooltip:SetOwner(s, "ANCHOR_RIGHT")
       GameTooltip:AddLine(s.c.name .. (s.c.class and (" (" .. s.c.class:lower() .. ")") or ""))
-      if s.c.msg then GameTooltip:AddLine(s.c.msg, 0.8, 0.8, 0.8, true) end
+      if s.c.acts and s.c.acts ~= "" then GameTooltip:AddLine("Signed up for: " .. s.c.acts, 1, 0.82, 0, true) end
+      if s.c.title then GameTooltip:AddLine("Title: " .. s.c.title, 0.9, 0.9, 0.9, true) end
+      if s.c.note then GameTooltip:AddLine("Note: " .. s.c.note, 0.9, 0.9, 0.9, true)
+      elseif s.c.acts then GameTooltip:AddLine("Note: none", 0.5, 0.5, 0.5) end
+      if s.c.msg and not s.c.acts then GameTooltip:AddLine(s.c.msg, 0.8, 0.8, 0.8, true) end
       if s.c.roles then
         local l = {}; for _, r in ipairs(ROLES) do if s.c.roles[r] then l[#l + 1] = RoleText(r) end end
         GameTooltip:AddLine("Listed as: " .. table.concat(l, ", "), 0.8, 0.8, 0.8)

@@ -458,10 +458,10 @@ function G.Score(c, need, keyUnmet)
 end
 
 function G.Need()
+  -- only people actually in the group fill a slot; whispered/invited don't count
   local slots, f = G.Slots(), G.Filled()
-  local p = G.Pending()
   local need = {}
-  for _, r in ipairs(ROLES) do need[r] = slots[r] - f[r] - p[r] end
+  for _, r in ipairs(ROLES) do need[r] = slots[r] - f[r] end
   return need
 end
 
@@ -471,11 +471,10 @@ function G.Rank()
   local keyUnmet = G.T().keyReq and G.DB().keyReq ~= false and keys == 0
   local list = {}
   local g = G.DB()
-  -- filters: level 60 only; distinct class = no class already in the group (or invited)
+  -- filters: level 60 only; distinct class = no class already in the group
   local have = {}
   if g.fDistinct then
     for _, unit in pairs(G.Members()) do local _, cl = UnitClass(unit); if cl then have[cl] = true end end
-    for _, c in pairs(G.cands) do if c.state == "invited" and c.class then have[c.class] = true end end
   end
   G.hidden = 0
   for _, c in pairs(G.cands) do
@@ -979,7 +978,7 @@ function G.Build()
     return cb
   end
   G.f60Chk = Filter("f60", "60 only", 150, "Hide players below level 60.")
-  G.fDistChk = Filter("fDistinct", "Distinct class", 222, "Hide classes already in your group, or already invited.")
+  G.fDistChk = Filter("fDistinct", "Distinct class", 222, "Hide classes already in your group.")
   G.fRoleChk = {}
   local rx = 322
   for _, r in ipairs(ROLES) do
@@ -1101,7 +1100,7 @@ function G.Fill()
   for _, w in ipairs({ G.keyChk, G.keyLbl, G.selfKeyChk, G.selfKeyLbl }) do w:SetShown(t.keyReq and true or false) end
   for _, r in ipairs(ROLES) do
     local done = f[r] >= slots[r]
-    G.roleBtns[r]:SetText(("%s%s|r %d/%d%s"):format(ROLE_HEX[r], ROLE_LABEL[r], f[r], slots[r], p[r] > 0 and (" +" .. p[r]) or "") .. (done and "  |cff66ff66ok|r" or ""))
+    G.roleBtns[r]:SetText(("%s%s|r %d/%d%s"):format(ROLE_HEX[r], ROLE_LABEL[r], f[r], slots[r], p[r] > 0 and (" |cff999999(" .. p[r] .. " asked)|r") or "") .. (done and "  |cff66ff66ok|r" or ""))
   end
   G.meBtn:SetText("Me: " .. RoleText(g.selfRole))
   local st = {}

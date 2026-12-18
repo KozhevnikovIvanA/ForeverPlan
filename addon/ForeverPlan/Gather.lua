@@ -1086,8 +1086,12 @@ function G.Fill()
   local miss = 0
   for _, c in pairs(G.cands) do if not G.GearOf(c) then miss = miss + 1 end end
   local asked = g.gearAskT and time() - g.gearAskT < 300
-  if miss == 0 then G.gearBtn:SetText("|cff66ff66Gear up to date|r")
-  elseif asked then G.gearBtn:SetText(("Load gear (%d waiting)"):format(miss))
+  -- after "Get gear" the PC script needs a few seconds from this reload; count them down, then light the button
+  local wait = asked and math.ceil(6 - (GetTime() - (G.loadT or 0))) or 0
+  if not asked then g.gearAskT = nil end
+  if miss == 0 then g.gearAskT = nil; G.gearBtn:SetText("|cff66ff66Gear up to date|r")
+  elseif asked and wait > 0 then G.gearBtn:SetText(("Looking up %d... %ds"):format(miss, wait))
+  elseif asked then G.gearBtn:SetText(("|cff66ff66>> Load gear (%d) <<|r"):format(miss))
   else G.gearBtn:SetText(("Get gear (%d new)"):format(miss)) end
   G.f60Chk:SetChecked(g.f60 and true or false); G.fDistChk:SetChecked(g.fDistinct and true or false)
   for r, cb in pairs(G.fRoleChk) do cb:SetChecked(not (g.fRole and g.fRole[r] == false)) end
@@ -1118,13 +1122,22 @@ ev:SetScript("OnEvent", function(_, e, ...)
       G.Log(("load: %d candidates kept, gear data %s, self %s/%s"):format((function() local k = 0; for _ in pairs(G.cands) do k = k + 1 end; return k end)(),
         ForeverPlanGatherGear and ("for " .. (function() local k = 0; for _ in pairs(ForeverPlanGatherGear.chars or {}) do k = k + 1 end; return k end)() .. " chars") or "none",
         tostring(okN and n), tostring(okN and r)))
+      if g.gfSaved and time() - (g.gfSaved.t or 0) < 3600 then G.gf = g.gfSaved end
+      g.gfSaved = nil
+      -- the panel comes back after a /reload if it was open
+      if g.wasOpen and time() - g.wasOpen < 120 then C_Timer.After(1, function() if not (G.f and G.f:IsShown()) then G.Toggle() end end) end
+      g.wasOpen = nil
+      G.loadT = GetTime()
       C_Timer.NewTicker(5, function() pcall(G.Tick) end)
+      C_Timer.NewTicker(1, function() if G.f and G.f:IsShown() and G.DB().gearAskT then pcall(G.Fill) end end)
     end
     return
   end
   if e == "PLAYER_LOGOUT" then
     local g = G.DB()
     g.cands, g.candsT, g.roleOf, g.keyOk = G.cands, time(), G.roleOf, G.keyOk
+    g.wasOpen = (G.f and G.f:IsShown()) and time() or nil
+    g.gfSaved = G.gf
     g.gearReq = G.GearRequest()
     return
   end

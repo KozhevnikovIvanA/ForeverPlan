@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.59.1"
+local VERSION = "0.60.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6668,9 +6668,31 @@ do
     -- Lots of 20 at 0.770 sold in 3-10 s and 160 at 0.792 still sold: Dreamfoil floor 0.78
     c.ignore = c.ignore or {}
     if not c.v0568 then c.v0568 = true; c.ignore[13463] = 7000; c.floors[13463] = 7800 end
+    -- 0.60.0: all products are traded at once. Add the other two flasks; their floors = craft cost from the 13:02
+    -- 18 Dec snapshot after the 5% AH cut (Titans 16.62g -> 17.50g, Supreme Power 18.84g -> 19.80g)
+    if not c.v0600 then
+      c.v0600 = true
+      for _, id in ipairs({ 13512, 13510 }) do
+        local have = false
+        for _, x in ipairs(c.products) do if x == id then have = true end end
+        if not have then table.insert(c.products, 2, id) end
+      end
+      if not c.floors[13510] then c.floors[13510] = 175000 end
+      if not c.floors[13512] then c.floors[13512] = 198000 end
+    end
+    c.st = c.st or {}
     return c
   end
-  function TR.Lot(c) c = c or TR.Cfg(); return c.lots[c.id] or c.lot or 1 end
+  function TR.Lot(c, id) c = c or TR.Cfg(); return c.lots[id or c.id] or c.lot or 1 end
+  -- per-product live state (not saved): last listed count, sold-out flag, last alert key
+  TR.ps = {}
+  function TR.PS(id) TR.ps[id] = TR.ps[id] or {}; return TR.ps[id] end
+  -- craft cost of one unit from the Builder's prices (nil if a reagent has no price)
+  function TR.Cost(id)
+    if not ns.BB then return nil end
+    local ok, e = pcall(ns.BB.Cost, id, ns.BB.Makers(), 0, {})
+    return ok and e and e.make or nil
+  end
   function TR.Floor(id) return TR.Cfg().floors[id] end
   -- the picture from the newest price list
   function TR.Eval(id)
@@ -6725,79 +6747,103 @@ do
     end
     return e
   end
-  function TR.Decide()
+  -- the action for one product: { label, text, run, prio (0 = nothing to post), id, short }
+  function TR.DecideFor(id)
     local c = TR.Cfg()
-    local id = c.id
     local nm = ItemName(id)
     local fl = TR.Floor(id)
-    local head = ("|cffffd100%s|r%s"):format(nm, c.auto and "" or "  (auto-refresh off)")
-    if not ns.ahOpen then return { label = "(AH closed)", text = head .. "\nOpen the auction house." } end
-    local pc = ns.postConfirm
-    if pc then
-      return { label = "Confirm post", text = head .. "\nThe game asked to confirm the post.",
-        run = function()
-          ns.postConfirm = nil
-          if pc.c then call(C_AuctionHouse.ConfirmPostCommodity, pc.loc, pc.dur, pc.qty, pc.price)
-          else call(C_AuctionHouse.ConfirmPostItem, pc.loc, pc.dur, pc.qty, nil, pc.price) end
-        end }
-    end
+    local ps = TR.PS(id)
+    local head = ("|cffffd100%s|r"):format(nm)
     local e = TR.Eval(id)
     if not e then
-      if Searching(id) then return { label = "Searching...", text = head } end
-      return { label = "Search " .. nm, text = head, run = function() DoSearch(id) end }
+      if Searching(id) then return { label = "Searching...", text = head, prio = 0, id = id, short = "searching" } end
+      return { label = "Search " .. nm, text = head, run = function() DoSearch(id) end, prio = 0, id = id, short = "|cff888888not searched|r" }
     end
     local inBags = ItemCount(id)
     local L = { head }
     L[#L + 1] = ("Cheapest other: %s (%d units)   You: %s%s   Listed: %d   In bags: %d   (%.0fs ago)"):format(
       e.other and money(e.other) or "none", e.otherQ, e.myBest and money(e.myBest) or "nothing listed",
       e.myBest and (" x%d, %d units ahead of you"):format(e.mine, e.ahead) or "", e.total, inBags, e.age)
-    -- what to post at: match the cheapest other listing inside the bait band
     local target = e.target
-    local status
+    local status, short, base
     if e.top then
-      status = ("|cff66ff66On top|r at %s."):format(money(e.myBest))
+      status = ("|cff66ff66On top|r at %s."):format(money(e.myBest)); short = "|cff66ff66ON TOP|r"; base = 0
     elseif e.shared then
       status = ("|cffff5555NOT ON TOP|r: %d unit(s) from others at your price %s sell first. Post again to be the newest."):format(e.shared, money(e.myBest))
+      short = "|cffff5555SHARED|r"; base = 4
     elseif e.under then
-      status = ("|cffff5555UNDERCUT|r: %s is %s below you."):format(money(e.other), money(e.myBest - e.other))
-    elseif TR.soldOut then
-      status = ("|cffffd100SOLD|r: all your listings sold%s. Post a new one."):format(TR.soldAt and (" (" .. date("%H:%M:%S", TR.soldAt) .. ")") or "")
+      status = ("|cffff5555UNDERCUT|r: %s is %s below you."):format(money(e.other), money(e.myBest - e.other)); short = "|cffff5555UNDERCUT|r"; base = 5
+    elseif ps.soldOut then
+      status = ("|cffffd100SOLD|r: all your listings sold%s. Post a new one."):format(ps.soldAt and (" (" .. date("%H:%M:%S", ps.soldAt) .. ")") or "")
+      short = "|cffffd100SOLD OUT|r"; base = 3
     else
-      status = "|cffffaa00You have nothing listed.|r"
+      status = "|cffffaa00You have nothing listed.|r"; short = "|cffffaa00NONE LISTED|r"; base = 3
     end
     L[#L + 1] = status
     if e.bait then
       L[#L + 1] = ("|cffff9933Bait? %d unit(s) from %s%s, more than %g%% below your %s: not matching.|r"):format(e.baitQ, money(e.bait), e.baitWho and (" by " .. e.baitWho) or "", c.drop, money(e.ref))
     end
     local text = table.concat(L, "\n")
-    if e.top then return { label = "Re-search (on top)", text = text, run = function() DoSearch(id) end } end
+    local function hold(label, extra) return { label = label, text = text .. (extra or ""), run = function() DoSearch(id) end, prio = 0, id = id, short = short } end
+    if e.top then return hold("Re-search (on top)") end
     if e.shared then target = e.myBest end
     if not target and not e.myBest and not e.bait and e.ref then target = e.ref end   -- nobody else selling: your last price
-    if not target then
-      return { label = e.bait and "Hold (bait below you)" or "Re-search", text = text .. (e.bait and "" or "\nNobody else is selling."), run = function() DoSearch(id) end }
-    end
-    if e.myBest and target >= e.myBest then
-      return { label = "Hold (bait only)", text = text .. "\nThe only cheaper listings look like bait.", run = function() DoSearch(id) end }
-    end
+    if not target then return hold(e.bait and "Hold (bait below you)" or "Re-search", e.bait and "" or "\nNobody else is selling.") end
+    if e.myBest and target >= e.myBest then return hold("Hold (bait only)", "\nThe only cheaper listings look like bait.") end
     if fl and target < fl then
-      return { label = ("Hold: %s is below floor"):format(money(target)), text = text .. ("\nFloor %s: not posting below it."):format(money(fl)), run = function() DoSearch(id) end }
+      local r = hold(("Hold: %s is below floor"):format(money(target)), ("\nFloor %s: not posting below it."):format(money(fl)))
+      r.short = short .. " |cff888888(floor)|r"
+      return r
     end
     local bag, slot, info = FindInBags(id)
-    if not bag then return { label = "(none in bags)", text = text .. "\nNothing in your bags to post.", run = function() DoSearch(id) end } end
-    local q = math.min(TR.Lot(c), inBags)
-    return { label = ("Post %d @ %s"):format(q, money(target)), text = text,
+    if not bag then
+      local r = hold("(none in bags)", "\nNothing in your bags to post.")
+      if base > 0 then r.short = short .. " |cff888888(no stock)|r" end
+      return r
+    end
+    local q = math.min(TR.Lot(c, id), inBags)
+    return { label = ("Post %d @ %s"):format(q, money(target)), text = text, prio = base, id = id, short = short,
       run = function()
         e.s.stale = true
         PostNow({ duration = 1 }, id, bag, slot, info, q, math.floor(target))
         Log(("trade: post %d x%d @%d (other %d, mine %s)"):format(id, q, target, e.other or 0, tostring(e.myBest)))
       end }
   end
+  -- 0.60.0: all products at once; the button (and its key) acts on the most urgent one:
+  -- undercut 5 > not newest at your price 4 > sold out / nothing listed 3 > everything else 0
+  function TR.Decide()
+    local c = TR.Cfg()
+    if not ns.ahOpen then return { label = "(AH closed)", text = "Open the auction house." } end
+    local pc = ns.postConfirm
+    if pc then
+      return { label = "Confirm post", text = "The game asked to confirm the post.",
+        run = function()
+          ns.postConfirm = nil
+          if pc.c then call(C_AuctionHouse.ConfirmPostCommodity, pc.loc, pc.dur, pc.qty, pc.price)
+          else call(C_AuctionHouse.ConfirmPostItem, pc.loc, pc.dur, pc.qty, nil, pc.price) end
+        end }
+    end
+    local best, all = nil, {}
+    for _, id in ipairs(c.products) do
+      local ok, d = pcall(TR.DecideFor, id)
+      if ok and d then all[id] = d; if not best or d.prio > best.prio then best = d end end
+    end
+    TR.decisions = all
+    if not best then return { label = "Re-search", text = "", run = function() TR.SearchNext(true) end } end
+    if best.prio == 0 then
+      return { label = "Nothing to post: re-search", text = (c.auto and "" or "(auto-refresh off)\n") .. "All products are on top or held. Details on hover.",
+        run = function() TR.SearchNext(true) end }
+    end
+    local short = ItemName(best.id) or tostring(best.id)
+    short = short:gsub("^Flask of the ", ""):gsub("^Flask of ", "")
+    return { label = short .. ": " .. best.label, text = best.text, run = best.run }
+  end
   table.insert(ORDER, "trade")
   WIN_NAME.trade = "Trader"
   DEFAULT_POS.trade = { "CENTER", "CENTER", 360, -140 }
   BINDING_NAME_FOREVERPLAN_TRADE = "Trader: post on top / re-search"
   local w = MakeWin("trade", function(st) return TR.Decide(st) end, "ForeverPlanTradeButton")
-  w.f:SetSize(500, 214)
+  w.f:SetSize(720, 214)
   if w.f.SetBackdropColor then w.f:SetBackdropColor(0.03, 0.08, 0.04, 0.92) end
   w.skipBtn:Hide()
   w.doBtn:SetSize(300, 24)
@@ -6818,78 +6864,140 @@ do
   end
   local function G(c) local f2 = TR.Floor(c.id); return f2 and string.format("%.2f", f2 / 10000) or "" end
   Lbl("Refresh s", 10);  Box(66, 34, function() return tostring(TR.Cfg().every) end, function(v) TR.Cfg().every = math.max(0.5, v) end)
-  Lbl("Floor g", 112);   Box(158, 46, function() return G(TR.Cfg()) end, function(v) local c = TR.Cfg(); c.floors[c.id] = v > 0 and math.floor(v * 10000) or nil end)
-  Lbl("Lot", 214);       Box(236, 28, function() return tostring(TR.Lot()) end, function(v) local c = TR.Cfg(); c.lots[c.id] = math.max(1, math.floor(v)) end)
-  Lbl("Max drop %", 274); Box(336, 28, function() return tostring(TR.Cfg().drop) end, function(v) TR.Cfg().drop = math.max(0, v) end)
-  local au = CreateFrame("CheckButton", nil, fset, "UICheckButtonTemplate"); au:SetSize(20, 20); au:SetPoint("TOPLEFT", 372, -21)
+  Lbl("Max drop %", 112); Box(174, 28, function() return tostring(TR.Cfg().drop) end, function(v) TR.Cfg().drop = math.max(0, v) end)
+  local au = CreateFrame("CheckButton", nil, fset, "UICheckButtonTemplate"); au:SetSize(20, 20); au:SetPoint("TOPLEFT", 214, -21)
   local aul = fset:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); aul:SetPoint("LEFT", au, "RIGHT", 0, 0); aul:SetText("auto")
   au:SetScript("OnClick", function(self) TR.Cfg().auto = self:GetChecked() and true or false; ns.Refresh() end)
-  local sd = CreateFrame("CheckButton", nil, fset, "UICheckButtonTemplate"); sd:SetSize(20, 20); sd:SetPoint("TOPLEFT", 420, -21)
+  local sd = CreateFrame("CheckButton", nil, fset, "UICheckButtonTemplate"); sd:SetSize(20, 20); sd:SetPoint("TOPLEFT", 262, -21)
   local sdl = fset:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); sdl:SetPoint("LEFT", sd, "RIGHT", 0, 0); sdl:SetText("sound")
   sd:SetScript("OnClick", function(self) TR.Cfg().sound = self:GetChecked() and true or false end)
   fset:HookScript("OnShow", function() if DB then au:SetChecked(TR.Cfg().auto); sd:SetChecked(TR.Cfg().sound) end end)
-  w.body:ClearAllPoints(); w.body:SetPoint("TOPLEFT", 8, -70); w.body:SetPoint("BOTTOMRIGHT", -8, 48)
-  -- 0.56.6 product tabs: one button per product, the selected one lit; type an item ID and press + to add one,
-  -- right-click a tab to remove it
-  TR.tabs = {}
+  w.body:ClearAllPoints(); w.body:SetPoint("BOTTOMLEFT", 8, 50); w.body:SetPoint("RIGHT", -8, 0); w.body:SetHeight(52)
+  -- 0.60.0 one row per product: name (right-click removes) | state | cheapest other | yours | bags | craft cost |
+  -- floor | lot | its own Post button. Type an item ID and press + to add a product.
+  TR.rows = {}
+  local COLS = { name = 10, state = 150, other = 272, mine = 340, bags = 432, cost = 470, floor = 528, lot = 580, post = 616 }
   local addBox = CreateFrame("EditBox", nil, fset, "InputBoxTemplate")
   addBox:SetSize(56, 18); addBox:SetAutoFocus(false); addBox:SetNumeric(true)
   local addBtn = CreateFrame("Button", nil, fset, "UIPanelButtonTemplate"); addBtn:SetSize(22, 20); addBtn:SetText("+")
-  function TR.Select(id)
-    local c = TR.Cfg()
-    if c.id == id then return end
-    c.id = id; TR.prevMine, TR.soldOut, TR.soldAt = nil, nil, nil
-    for _, b in ipairs(TR.boxes or {}) do pcall(function() b:GetScript("OnShow")(b) end) end
-    pcall(TR.BuildTabs); ns.Refresh()
-    if ns.ahOpen then pcall(DoSearch, id) end
-    P(("trader: now trading %s (floor %s, lot %d)"):format(ItemName(id), TR.Floor(id) and money(TR.Floor(id)) or "none", TR.Lot(c)))
+  local addLbl = fset:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"); addLbl:SetText("add item ID")
+  local hdr = {}
+  for k, t in pairs({ name = "Product", state = "State", other = "Cheapest", mine = "Yours", bags = "Bags", cost = "Craft", floor = "Floor g", lot = "Lot" }) do
+    local h = fset:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"); h:SetPoint("TOPLEFT", COLS[k], -48); h:SetText(t); hdr[k] = h
   end
-  function TR.BuildTabs()
+  local function RowBox(row, x, wd, get, set)
+    local e = CreateFrame("EditBox", nil, row, "InputBoxTemplate")
+    e:SetSize(wd, 16); e:SetPoint("LEFT", x - COLS.name + 6, 0); e:SetAutoFocus(false)
+    local function apply(self) local v = tonumber(self:GetText()); if v and row.id then set(row.id, v) end; if row.id then self:SetText(get(row.id)) end; self:ClearFocus(); ns.Refresh() end
+    e:SetScript("OnEnterPressed", apply)
+    e:SetScript("OnEditFocusLost", function(self) local v = tonumber(self:GetText()); if v and row.id then set(row.id, v) end; if row.id then self:SetText(get(row.id)) end end)
+    e:SetScript("OnEscapePressed", function(self) if row.id then self:SetText(get(row.id)) end; self:ClearFocus() end)
+    return e
+  end
+  local function FloorG(id) local f2 = TR.Floor(id); return f2 and string.format("%.2f", f2 / 10000) or "" end
+  function TR.Select(id)   -- the product /fp trade floor|lot apply to
     local c = TR.Cfg()
-    local x = 10
+    c.id = id
+    pcall(TR.BuildRows); ns.Refresh()
+  end
+  function TR.BuildRows()
+    local c = TR.Cfg()
     for i, id in ipairs(c.products) do
-      local b = TR.tabs[i]
-      if not b then
-        b = CreateFrame("Button", nil, fset, "UIPanelButtonTemplate"); b:SetHeight(20)
-        b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-        TR.tabs[i] = b
+      local row = TR.rows[i]
+      if not row then
+        row = CreateFrame("Frame", nil, fset); row:SetSize(700, 20)
+        row.bg = row:CreateTexture(nil, "BACKGROUND"); row.bg:SetAllPoints(); row.bg:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.05 or 0)
+        row.nameB = CreateFrame("Button", nil, row); row.nameB:SetSize(136, 18); row.nameB:SetPoint("LEFT", 0, 0)
+        row.nameB:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        row.name = row.nameB:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"); row.name:SetAllPoints(); row.name:SetJustifyH("LEFT")
+        local function F(k, wd, j)
+          local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"); fs:SetPoint("LEFT", COLS[k] - COLS.name, 0)
+          fs:SetWidth(wd); fs:SetJustifyH(j or "LEFT"); if fs.SetWordWrap then fs:SetWordWrap(false) end
+          return fs
+        end
+        row.state = F("state", 120); row.other = F("other", 64, "RIGHT"); row.mine = F("mine", 88, "RIGHT")
+        row.bags = F("bags", 32, "RIGHT"); row.cost = F("cost", 52, "RIGHT")
+        row.floor = RowBox(row, COLS.floor, 44, FloorG, function(id2, v) c.floors[id2] = v > 0 and math.floor(v * 10000) or nil end)
+        row.lot = RowBox(row, COLS.lot, 28, function(id2) return tostring(TR.Lot(c, id2)) end, function(id2, v) c.lots[id2] = math.max(1, math.floor(v)) end)
+        row.post = CreateFrame("Button", nil, row, "UIPanelButtonTemplate"); row.post:SetSize(96, 18); row.post:SetPoint("LEFT", COLS.post - COLS.name, 0)
+        row.post:SetScript("OnClick", function() if row.id then TR.PostNowFor(row.id) end end)
+        row.nameB:SetScript("OnEnter", function(b)
+          local d = TR.decisions and row.id and TR.decisions[row.id]
+          GameTooltip:SetOwner(b, "ANCHOR_RIGHT"); GameTooltip:AddLine(ItemName(row.id) or tostring(row.id))
+          if d and d.text then for ln in d.text:gmatch("[^\n]+") do GameTooltip:AddLine(ln, 1, 1, 1, true) end end
+          GameTooltip:AddLine("Right-click: stop trading this product.", 0.6, 0.6, 0.6)
+          GameTooltip:Show()
+        end)
+        row.nameB:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        TR.rows[i] = row
       end
+      row.id = id
+      row:ClearAllPoints(); row:SetPoint("TOPLEFT", COLS.name - 4, -60 - (i - 1) * 20)
       local nm = ItemName(id) or tostring(id)
-      if #nm > 22 then nm = nm:sub(1, 21) .. "." end
-      b:SetText(nm); b:SetWidth(math.max(70, (b:GetFontString() and b:GetFontString():GetStringWidth() or 60) + 16))
-      b:ClearAllPoints(); b:SetPoint("TOPLEFT", x, -46); x = x + b:GetWidth() + 4
-      if id == c.id then b:LockHighlight() else b:UnlockHighlight() end
-      b:SetScript("OnClick", function(_, btn)
+      row.name:SetText((id == c.id and "|cffffd100" or "") .. nm:gsub("^Flask of the ", "Fl. "):gsub("^Flask of ", "Fl. "))
+      row.nameB:SetScript("OnClick", function(_, btn)
         if btn == "RightButton" then
           if #c.products > 1 then
-            table.remove(c.products, i)
-            if c.id == id then TR.Select(c.products[1]) end
-            pcall(TR.BuildTabs)
+            for k, x in ipairs(c.products) do if x == id then table.remove(c.products, k) break end end
+            if c.id == id then c.id = c.products[1] end
+            pcall(TR.BuildRows)
           end
         else TR.Select(id) end
       end)
-      b:Show()
+      if not row.floor:HasFocus() then row.floor:SetText(FloorG(id)) end
+      if not row.lot:HasFocus() then row.lot:SetText(tostring(TR.Lot(c, id))) end
+      row:Show()
     end
-    for i = #c.products + 1, #TR.tabs do TR.tabs[i]:Hide() end
-    addBox:ClearAllPoints(); addBox:SetPoint("TOPLEFT", x + 6, -47)
+    for i = #c.products + 1, #TR.rows do TR.rows[i]:Hide(); TR.rows[i].id = nil end
+    local y = -60 - #c.products * 20
+    addBox:ClearAllPoints(); addBox:SetPoint("TOPLEFT", COLS.name + 6, y - 2)
     addBtn:ClearAllPoints(); addBtn:SetPoint("LEFT", addBox, "RIGHT", 2, 0)
+    addLbl:ClearAllPoints(); addLbl:SetPoint("LEFT", addBtn, "RIGHT", 4, 0)
+    w.f:SetHeight(60 + #c.products * 20 + 26 + 104)
   end
   addBtn:SetScript("OnClick", function()
     local id = tonumber(addBox:GetText())
     addBox:SetText(""); addBox:ClearFocus()
     if not id or id <= 0 then return end
     local c = TR.Cfg()
-    for _, x in ipairs(c.products) do if x == id then TR.Select(id) return end end
+    for _, x in ipairs(c.products) do if x == id then return end end
     c.products[#c.products + 1] = id
-    TR.Select(id); pcall(TR.BuildTabs)
+    pcall(TR.BuildRows)
+    if ns.ahOpen then pcall(DoSearch, id) end
   end)
   addBox:SetScript("OnEnterPressed", function() addBtn:Click() end)
-  fset:HookScript("OnShow", function() if DB then pcall(TR.BuildTabs) end end)
+  fset:HookScript("OnShow", function() if DB then pcall(TR.BuildRows) end end)
+  -- row contents, every refresh
+  function TR.UpdateRows()
+    local c = TR.Cfg()
+    for _, row in ipairs(TR.rows) do
+      local id = row.id
+      if id and row:IsShown() then
+        local e = ns.ahOpen and TR.Eval(id)
+        local d = TR.decisions and TR.decisions[id]
+        row.state:SetText(d and d.short or "")
+        row.other:SetText(e and e.other and money(e.other) or "")
+        row.mine:SetText(e and e.myBest and ("%s x%d"):format(money(e.myBest), e.mine) or (e and "|cff888888-|r" or ""))
+        row.bags:SetText(tostring(ItemCount(id)))
+        local cost = TR.Cost(id)
+        local fl = TR.Floor(id)
+        row.cost:SetText(cost and ((fl and cost > fl) and "|cffff5555" or "|cffaaaaaa") .. ("%.2f"):format(cost / 10000) .. "|r" or "")
+        local n = math.min(TR.Lot(c, id), ItemCount(id))
+        if not e then row.post:SetText("search first"); row.post:Disable()
+        else
+          local price, why = TR.PostPrice(e, id)
+          if n <= 0 then row.post:SetText("none in bags"); row.post:Disable()
+          elseif not price then row.post:SetText(why); row.post:Disable()
+          else row.post:SetText(("Post %d @ %s"):format(n, money(price))); row.post:Enable() end
+        end
+      end
+    end
+  end
   -- 0.44.8: live status line (refreshed Ns ago / paused: why)
   TR.status = fset:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
   TR.status:SetPoint("BOTTOMLEFT", 10, 34); TR.status:SetJustifyH("LEFT")
   -- 0.44.5: a Post button that is always there (posts one lot at the price the window would use)
-  function TR.PostPrice(e)
+  function TR.PostPrice(e, id)
     local c = TR.Cfg()
     local p
     if e.target and (not e.myBest or e.target < e.myBest) then p = e.target
@@ -6897,38 +7005,36 @@ do
     else p = e.ref end
     if not p then return nil, "no price yet" end
     if e.band and p < e.band then return nil, "bait band" end
-    local fl = TR.Floor(c.id)
+    local fl = TR.Floor(id or c.id)
     if fl and p < fl then return nil, "below floor" end
     return math.floor(p)
   end
-  w.doBtn:SetSize(240, 24)
-  local pb = CreateFrame("Button", "ForeverPlanTradePostButton", fset, "UIPanelButtonTemplate")
-  pb:SetSize(240, 24); pb:SetPoint("LEFT", w.doBtn, "RIGHT", 6, 0)
-  TR.pb = pb
-  pb:SetScript("OnClick", function()
+  w.doBtn:SetSize(330, 24)
+  function TR.PostNowFor(id)
     local c = TR.Cfg()
     if not ns.ahOpen then P("trader: open the AH") return end
-    if ns.postConfirm then P("trader: confirm the pending post first (left button)") return end
-    local e = TR.Eval(c.id)
-    if not e then pcall(DoSearch, c.id) return end
-    local price, why = TR.PostPrice(e)
-    if not price then P("trader: not posting (" .. tostring(why) .. ")") return end
-    local bag, slot, info = FindInBags(c.id)
+    if ns.postConfirm then P("trader: confirm the pending post first (big button)") return end
+    local e = TR.Eval(id)
+    if not e then pcall(DoSearch, id) return end
+    local price, why = TR.PostPrice(e, id)
+    if not price then P("trader: not posting " .. ItemName(id) .. " (" .. tostring(why) .. ")") return end
+    local bag, slot, info = FindInBags(id)
     if not bag then P("trader: none in bags") return end
-    local q = math.min(TR.Lot(c), ItemCount(c.id))
+    local q = math.min(TR.Lot(c, id), ItemCount(id))
     e.s.stale = true
-    PostNow({ duration = 1 }, c.id, bag, slot, info, q, price)
-    Log(("trade: post button %d x%d @%d"):format(c.id, q, price))
-  end)
-  function TR.UpdatePostButton()
+    PostNow({ duration = 1 }, id, bag, slot, info, q, price)
+    Log(("trade: post button %d x%d @%d"):format(id, q, price))
+  end
+  -- the stalest product gets the next search (all products refresh in turn)
+  function TR.SearchNext(force)
     local c = TR.Cfg()
-    local e = ns.ahOpen and TR.Eval(c.id)
-    local n = math.min(TR.Lot(c), ItemCount(c.id))
-    if not e then pb:SetText("Post (search first)"); pb:Disable() return end
-    local price, why = TR.PostPrice(e)
-    if n <= 0 then pb:SetText("Post: none in bags"); pb:Disable()
-    elseif not price then pb:SetText("Post: " .. why); pb:Disable()
-    else pb:SetText(("Post %d @ %s"):format(n, money(price))); pb:Enable() end
+    local pick, oldest
+    for _, id in ipairs(c.products) do
+      local s0 = ns.searchCache and ns.searchCache[id]
+      local t = s0 and s0.time or 0
+      if not oldest or t < oldest then pick, oldest = id, t end
+    end
+    if pick then pcall(DoSearch, pick) end
   end
   -- auto-refresh + undercut alert
   local lastSearch, lastAlert = 0, nil
@@ -6956,56 +7062,56 @@ do
     local c = TR.Cfg()
     local why = PauseReason()
     if not why and ns.RP and ns.RP.lastPress and GetTime() - ns.RP.lastPress < 3 then why = "cancelling (Repost)" end
-    local s0 = ns.searchCache and ns.searchCache[c.id]
-    local age = s0 and s0.time and (GetTime() - s0.time)
-    if why then
-      SetStatus(("|cffff9900Paused:|r %s%s"):format(why, age and (" (last refresh %ds ago)"):format(math.floor(age)) or ""))
-      return
-    end
-    if not c.auto then SetStatus("|cff888888Auto-refresh off|r" .. (age and (" (last refresh %ds ago)"):format(math.floor(age)) or ""))
-    else SetStatus(("|cff33ff33Live|r: every %gs, last refresh %s, %d searches"):format(c.every, age and (("%.1fs ago"):format(age)) or "never", TR.nSearch)) end
-    local e = TR.Eval(c.id)
-    if e and (e.under or e.shared) then
-      local key = e.state .. ":" .. tostring(e.other) .. ":" .. tostring(e.myBest)
-      if key ~= lastAlert then
-        lastAlert = key
-        if c.sound then PlaySound(8959) end
-        Log(("trade: %s %d other %s mine %s%s"):format(e.state, c.id, tostring(e.other), tostring(e.myBest), e.bait and " bait?" or ""))
-      end
-    elseif e and e.top then lastAlert = nil end
-    -- sales (0.44.4): your listed units went down without a cancel from the Repost window -> sold
-    if e then
-      local prev = TR.prevMine
-      local cancelled = false
-      for _, tc in pairs((ns.RP and ns.RP.gone) or {}) do if GetTime() - tc < 10 then cancelled = true end end
-      if prev and e.mine < prev and not cancelled and not (ns.lastPostAt and GetTime() - ns.lastPostAt < 3) then
-        Log(("trade: sold %d x%d (listed %d -> %d)"):format(c.id, prev - e.mine, prev, e.mine))
-        if e.mine == 0 then
-          TR.soldOut, TR.soldAt = true, time()
-          if c.sound then PlaySound(8960) end
+    if why then SetStatus(("|cffff9900Paused:|r %s"):format(why)) return end
+    local nP = #c.products
+    if not c.auto then SetStatus("|cff888888Auto-refresh off|r")
+    else SetStatus(("|cff33ff33Live|r: %d products, one search every %gs (each refreshed every ~%.0fs), %d searches"):format(nP, c.every, nP * c.every, TR.nSearch)) end
+    local anyUnder, anyTop, allTop, anySold = false, false, true, false
+    for _, id in ipairs(c.products) do
+      local e = TR.Eval(id)
+      local ps = TR.PS(id)
+      if e and (e.under or e.shared) then
+        local key = e.state .. ":" .. tostring(e.other) .. ":" .. tostring(e.myBest)
+        if key ~= ps.alert then
+          ps.alert = key
+          if c.sound then PlaySound(8959) end
+          Log(("trade: %s %d other %s mine %s%s"):format(e.state, id, tostring(e.other), tostring(e.myBest), e.bait and " bait?" or ""))
         end
-      end
-      if e.mine > 0 then TR.soldOut = nil end
-      TR.prevMine = e.mine
+      elseif e and e.top then ps.alert = nil end
+      -- sales (0.44.4): your listed units went down without a cancel from the Repost window -> sold
+      if e then
+        local cancelled = false
+        for _, tc in pairs((ns.RP and ns.RP.gone) or {}) do if GetTime() - tc < 10 then cancelled = true end end
+        if ps.prevMine and e.mine < ps.prevMine and not cancelled and not (ns.lastPostAt and GetTime() - ns.lastPostAt < 3) then
+          Log(("trade: sold %d x%d (listed %d -> %d)"):format(id, ps.prevMine - e.mine, ps.prevMine, e.mine))
+          if e.mine == 0 then ps.soldOut, ps.soldAt = true, time(); if c.sound then PlaySound(8960) end end
+        end
+        if e.mine > 0 then ps.soldOut = nil end
+        ps.prevMine = e.mine
+        if (e.under and e.target and e.target < (e.myBest or 0)) or e.shared then anyUnder = true end
+        if e.top then anyTop = true else allTop = false end
+        if e.mine == 0 and ItemCount(id) > 0 then anySold = true end
+      else allTop = false end
     end
-    pcall(TR.UpdatePostButton)
+    pcall(TR.UpdateRows)
     if not TR.inited then
       TR.inited = true
       for _, b in ipairs(TR.boxes or {}) do pcall(function() b:GetScript("OnShow")(b) end) end
       au:SetChecked(c.auto); sd:SetChecked(c.sound)
+      pcall(TR.BuildRows)
     end
-    -- the window turns red while you're undercut (by a real listing), green while on top
+    -- red while any product is undercut, amber while one is sold out with stock in bags, green when all are on top
     if w.f.SetBackdropColor then
-      if e and ((e.under and e.target and e.target < (e.myBest or 0)) or e.shared) then w.f:SetBackdropColor(0.35, 0.04, 0.04, 0.95)
-      elseif e and e.top then w.f:SetBackdropColor(0.03, 0.12, 0.05, 0.92)
-      elseif e and e.mine == 0 and ItemCount(c.id) > 0 then w.f:SetBackdropColor(0.30, 0.22, 0.02, 0.95)   -- sold out: post again
+      if anyUnder then w.f:SetBackdropColor(0.35, 0.04, 0.04, 0.95)
+      elseif anySold then w.f:SetBackdropColor(0.30, 0.22, 0.02, 0.95)
+      elseif allTop and anyTop then w.f:SetBackdropColor(0.03, 0.12, 0.05, 0.92)
       else w.f:SetBackdropColor(0.06, 0.06, 0.06, 0.92) end
     end
-    -- re-search every c.every seconds; a search that got no answer in 4s is sent again
+    -- one search every c.every seconds, the stalest product first; a search with no answer in 4s is sent again
     if c.auto and GetTime() - lastSearch >= c.every and not (ns.search and ns.search.pending and GetTime() - ns.search.time < 4) then
       lastSearch = GetTime()
       TR.nSearch = TR.nSearch + 1
-      pcall(DoSearch, c.id)
+      TR.SearchNext()
     end
   end)
   function TR.Command(arg)
@@ -7014,10 +7120,10 @@ do
     if tonumber(k) then
       local id = tonumber(k); local have = false
       for _, x in ipairs(c.products) do if x == id then have = true end end
-      if not have then c.products[#c.products + 1] = id end
+      if not have then c.products[#c.products + 1] = id; pcall(TR.BuildRows) end
       TR.Select(id)
     elseif k == "floor" then local g = tonumber((v or ""):match("^([%d%.]+)")); if g then c.floors[c.id] = math.floor(g * 10000) else c.floors[c.id] = nil end
-    elseif k == "lot" then c.lots[c.id] = math.max(1, tonumber(v) or 1)
+    elseif k == "lot" then c.lots[c.id] = math.max(1, tonumber(v) or 1); pcall(TR.BuildRows)
     elseif k == "every" then c.every = math.max(0.5, tonumber(v) or 2)
     elseif k == "sound" then c.sound = v ~= "off"
     elseif k == "auto" then c.auto = v ~= "off"

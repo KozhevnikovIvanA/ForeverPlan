@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.59.0"
+local VERSION = "0.59.1"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -9533,7 +9533,8 @@ do
         else
           local d, vv = b:match("^([%d%.]+)[/,]?([%d%.]*)$")
           d, vv = tonumber(d), tonumber(vv)
-          if d and d > 0 and d < 50 then c.baitDisc = d / 100; if vv then c.baitVar = vv / 100 end; SN.nextBait = nil end
+          -- 0.59.1: a % under the usual price also leaves fixed-price mode (baitFix would otherwise win)
+          if d and d > 0 and d < 50 then c.baitDisc = d / 100; c.baitFix = nil; if vv then c.baitVar = vv / 100 end; SN.nextBait = nil end
           P(("snipe bait price: %.0f%% +- %.0f%% under the usual price, new price each bait"):format(100 * (c.baitDisc or 0), 100 * (c.baitVar or 0)))
         end
       elseif a == "qty" then

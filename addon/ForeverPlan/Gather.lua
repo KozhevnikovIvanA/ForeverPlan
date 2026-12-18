@@ -91,8 +91,61 @@ function G.Log(s)
   if #g.log > 800 then table.remove(g.log, 1) end
 end
 
+-- Group Finder activities (e.g. "Stratholme - Main Gate", "Stratholme - Service Entrance"), read from the game
+function G.Activities()
+  if G.actCache then return G.actCache end
+  local list = {}
+  if C_LFGList and C_LFGList.GetAvailableCategories then
+    local okC, cats = pcall(C_LFGList.GetAvailableCategories)
+    for _, cat in ipairs(okC and G.Clean(cats) or {}) do
+      local okA, acts = pcall(C_LFGList.GetAvailableActivities, cat)
+      for _, id in ipairs(okA and G.Clean(acts) or {}) do
+        local okI, a = pcall(C_LFGList.GetActivityInfoTable, id)
+        a = okI and G.Clean(a) or nil
+        local nm = a and (a.fullName or a.shortName)
+        if nm and nm ~= "" then list[#list + 1] = { id = id, cat = cat, name = nm, size = a.maxNumPlayers, minLevel = a.minLevel } end
+      end
+    end
+  end
+  table.sort(list, function(x, y)
+    if (x.size or 5) ~= (y.size or 5) then return (x.size or 5) < (y.size or 5) end
+    return x.name < y.name
+  end)
+  if #list > 0 then G.actCache = list end
+  return list
+end
+
+-- the built-in instance settings (roles, key, item level) that fit an activity name
+local function tmplFor(name)
+  local low = " " .. name:lower() .. " "
+  for _, t in ipairs(G.TEMPLATES) do
+    if low:find(t.name:lower(), 1, true) then return t end
+    for _, w in ipairs(t.words) do if low:find(w, 1, true) then return t end end
+  end
+end
+
 function G.T()
-  local key = G.DB().tmpl
+  local g = G.DB()
+  if g.actId then
+    G.tCache = G.tCache or {}
+    if G.tCache[g.actId] then return G.tCache[g.actId] end
+    for _, a in ipairs(G.Activities()) do
+      if a.id == g.actId then
+        local base = tmplFor(a.name)
+        local size = a.size or (base and base.size) or 5
+        local def = size >= 40 and { 3, 9, 28 } or size >= 20 and { 2, 5, 13 } or size >= 10 and { 2, 3, 5 } or { 1, 1, 3 }
+        local same = base and base.size == size
+        local t = { key = "a" .. a.id, actId = a.id, cat = a.cat, name = a.name, size = size,
+          tank = same and base.tank or def[1], heal = same and base.heal or def[2], dps = same and base.dps or def[3],
+          keyReq = base and base.keyReq, zone = base and base.zone,
+          ilvl = base and base.ilvl or (size >= 20 and 62 or 57),
+          words = base and base.words or { a.name:lower() } }
+        G.tCache[g.actId] = t
+        return t
+      end
+    end
+  end
+  local key = g.tmpl
   for _, t in ipairs(G.TEMPLATES) do if t.key == key then return t end end
   return G.TEMPLATES[1]
 end
@@ -501,6 +554,7 @@ local GF_ROLE = { TANK = "tank", HEALER = "heal", DAMAGER = "dps" }
 function G.GFActivities()
   if not (C_LFGList and C_LFGList.GetAvailableCategories) then return nil end
   local t = G.T()
+  if t.actId then return { cat = t.cat, ids = { t.actId } } end
   local words = { t.name:lower() }
   for _, w in ipairs(t.words) do words[#words + 1] = w:gsub("%s+$", "") end
   local best
@@ -595,14 +649,14 @@ function G.OnGFResults()
       local here = false
       local acts = info.activityIDs or { info.activityID }
       for _, a in ipairs(acts) do if G.gfIds and G.gfIds[a] then here = true end end
-      -- no matching id: fall back to the activity name, then to the listing text
-      if not here then
+      -- no matching id: fall back to the activity name, then to the listing text (not when an exact activity is picked)
+      if not here and not G.T().actId then
         for _, a in ipairs(acts) do
           local okA, ai = pcall(C_LFGList.GetActivityInfoTable, a); ai = okA and G.Clean(ai) or nil
           if okA and ai and G.MatchesTemplate((ai.fullName or ai.shortName or ""):lower()) then here = true end
         end
       end
-      if not here and G.MatchesTemplate(((info.name or "") .. " " .. (info.comment or "")):lower()) then here = true end
+      if not here and not G.T().actId and G.MatchesTemplate(((info.name or "") .. " " .. (info.comment or "")):lower()) then here = true end
       local members = info.numMembers or 1
       if members > 1 then
         if here then groups = groups + 1 end
@@ -652,6 +706,17 @@ function G.OnGFResults()
   G.Note(("Group Finder: %d new"):format(added))
   G.Log(("gf results %d, solo %d (%d here), groups here %d, new %d, delisted %d, hidden %d"):format(#results, solo, soloHere, groups, added, dropped, hiddenN))
   if hiddenN > 0 and solo == 0 then G.Note("Game hides Group Finder data here (combat/instance)") end
+end
+
+-- open the chat box with a whisper to them; you type and send it yourself
+function G.Tell(c)
+  local who = c.full or c.name
+  if ChatFrameUtil and ChatFrameUtil.SendTell then ChatFrameUtil.SendTell(who)
+  elseif ChatFrame_SendTell then ChatFrame_SendTell(who)
+  elseif ChatFrame_OpenChat then ChatFrame_OpenChat("/w " .. who .. " ") end
+  if c.state == "new" or c.state == "noreply" then c.state, c.sentT = "whispered", time() end
+  G.Log("tell " .. c.name)
+  G.Dirty()
 end
 
 function G.Approve(c)
@@ -791,7 +856,7 @@ function G.Build()
   local close = CreateFrame("Button", nil, f, "UIPanelCloseButton"); close:SetPoint("TOPRIGHT", 2, 2)
 
   -- row 1: instance dropdown, extra text, key
-  G.tmplBtn = Btn(f, 150, 22, "", function() G.menu:SetShown(not G.menu:IsShown()) end)
+  G.tmplBtn = Btn(f, 230, 22, "", function() if not G.menu:IsShown() then G.FillMenu() end; G.menu:SetShown(not G.menu:IsShown()) end)
   G.tmplBtn:SetPoint("TOPLEFT", 12, -26)
   local tl = Txt(f, "s", 0.6, 0.6, 0.6); tl:SetPoint("BOTTOMLEFT", G.tmplBtn, "TOPLEFT", 2, 2); tl:SetText("Instance")
   local m = CreateFrame("Frame", nil, f, BackdropTemplateMixin and "BackdropTemplate" or nil)
@@ -801,17 +866,41 @@ function G.Build()
                     edgeSize = 10, insets = { left = 2, right = 2, top = 2, bottom = 2 } })
     m:SetBackdropColor(0, 0, 0, 0.95)
   end
-  m:SetSize(170, #G.TEMPLATES * 20 + 10); m:SetPoint("TOPLEFT", G.tmplBtn, "BOTTOMLEFT", 0, -2); m:Hide()
-  for k, t in ipairs(G.TEMPLATES) do
-    local b = CreateFrame("Button", nil, m)
-    b:SetSize(160, 20); b:SetPoint("TOPLEFT", 5, -5 - (k - 1) * 20)
-    b.hl = b:CreateTexture(nil, "HIGHLIGHT"); b.hl:SetAllPoints(); b.hl:SetColorTexture(1, 0.82, 0, 0.2)
-    local fs = Txt(b, "s"); fs:SetPoint("LEFT", 4, 0); fs:SetText(("%s  |cff888888(%d)|r"):format(t.name, t.size))
-    b:SetScript("OnClick", function() G.DB().tmpl = t.key; m:Hide(); G.Dirty() end)
-  end
+  m:SetPoint("TOPLEFT", G.tmplBtn, "BOTTOMLEFT", 0, -2); m:Hide()
+  m.btns = {}
   G.menu = m
+  -- one entry per Group Finder activity (falls back to the built-in list without a Group Finder), 24 per column
+  function G.FillMenu()
+    local items = {}
+    for _, a in ipairs(G.Activities()) do
+      items[#items + 1] = { text = ("%s  |cff888888(%d)|r"):format(a.name, a.size or 5), pick = function() local g = G.DB(); g.actId = a.id end, on = G.DB().actId == a.id }
+    end
+    if #items == 0 then
+      for _, t in ipairs(G.TEMPLATES) do
+        items[#items + 1] = { text = ("%s  |cff888888(%d)|r"):format(t.name, t.size), pick = function() local g = G.DB(); g.actId = nil; g.tmpl = t.key end, on = not G.DB().actId and G.DB().tmpl == t.key }
+      end
+    end
+    local per, w = 24, 220
+    for i, it in ipairs(items) do
+      local b = m.btns[i]
+      if not b then
+        b = CreateFrame("Button", nil, m); b:SetSize(w - 10, 18)
+        b.hl = b:CreateTexture(nil, "HIGHLIGHT"); b.hl:SetAllPoints(); b.hl:SetColorTexture(1, 0.82, 0, 0.2)
+        b.fs = Txt(b, "s"); b.fs:SetPoint("LEFT", 4, 0); b.fs:SetWidth(w - 14); b.fs:SetWordWrap(false)
+        m.btns[i] = b
+      end
+      local col, row = math.floor((i - 1) / per), (i - 1) % per
+      b:ClearAllPoints(); b:SetPoint("TOPLEFT", 5 + col * w, -5 - row * 18)
+      b.fs:SetText((it.on and "|cff66ff66> |r" or "") .. it.text)
+      b:SetScript("OnClick", function() it.pick(); m:Hide(); G.off = 0; G.gf = nil; G.Dirty() end)
+      b:Show()
+    end
+    for i = #items + 1, #m.btns do m.btns[i]:Hide() end
+    m:SetSize(10 + math.max(1, math.ceil(#items / per)) * w, 10 + math.min(per, math.max(1, #items)) * 18)
+  end
 
-  G.extraBox = Box(f, 220, function() return G.DB().extra or "" end, function(v) G.DB().extra = v end)
+
+  G.extraBox = Box(f, 180, function() return G.DB().extra or "" end, function(v) G.DB().extra = v end)
   G.extraBox:SetPoint("LEFT", G.tmplBtn, "RIGHT", 14, 0)
   local ebl = Txt(f, "s", 0.6, 0.6, 0.6); ebl:SetPoint("BOTTOMLEFT", G.extraBox, "TOPLEFT", -4, 2); ebl:SetText("Extra, goes into {extra}: start time, quests")
   G.keyChk = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate")
@@ -879,7 +968,7 @@ function G.Build()
   end
 
   -- ranked list: columns
-  local COL = { chk = 0, role = 24, name = 108, class = 258, gear = 326, stat = 380, ep = 456, note = 490, why = 618, inv = 706 }
+  local COL = { chk = 0, role = 24, name = 108, class = 258, gear = 326, stat = 380, ep = 456, note = 490, why = 604, tell = 654, inv = 712 }
   local lh = Txt(f, "s", 1, 0.82, 0); lh:SetPoint("TOPLEFT", 12, -204); lh:SetText("Candidates, best first")
   local function Filter(key, label, x, tip)
     local cb = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate"); cb:SetSize(20, 20); cb:SetPoint("TOPLEFT", x, -199)
@@ -933,9 +1022,10 @@ function G.Build()
     row.gear = Txt(row, "m"); row.gear:SetPoint("LEFT", COL.gear, 0); row.gear:SetWidth(44); row.gear:SetJustifyH("RIGHT"); row.gear:SetWordWrap(false)
     row.stat = Txt(row, "s"); row.stat:SetPoint("LEFT", COL.stat, 0); row.stat:SetWidth(72); row.stat:SetJustifyH("RIGHT"); row.stat:SetWordWrap(false)
     row.ep = Txt(row, "s", 0.64, 0.21, 0.93); row.ep:SetPoint("LEFT", COL.ep, 0); row.ep:SetWidth(28); row.ep:SetJustifyH("CENTER")
-    row.msg = Txt(row, "s", 0.78, 0.78, 0.78); row.msg:SetPoint("LEFT", COL.note, 0); row.msg:SetWidth(124); row.msg:SetWordWrap(false)
-    row.why = Txt(row, "s", 0.55, 0.85, 0.55); row.why:SetPoint("LEFT", COL.why, 0); row.why:SetWidth(84); row.why:SetWordWrap(false)
-    row.inv = Btn(row, 54, 18, "Invite", function() if row.c then G.Approve(row.c) end end); row.inv:SetPoint("LEFT", COL.inv, 0)
+    row.msg = Txt(row, "s", 0.78, 0.78, 0.78); row.msg:SetPoint("LEFT", COL.note, 0); row.msg:SetWidth(110); row.msg:SetWordWrap(false)
+    row.why = Txt(row, "s", 0.55, 0.85, 0.55); row.why:SetPoint("LEFT", COL.why, 0); row.why:SetWidth(48); row.why:SetWordWrap(false)
+    row.tell = Btn(row, 56, 18, "Whisper", function() if row.c then G.Tell(row.c) end end); row.tell:SetPoint("LEFT", COL.tell, 0)
+    row.inv = Btn(row, 46, 18, "Invite", function() if row.c then G.Approve(row.c) end end); row.inv:SetPoint("LEFT", COL.inv, 0)
     row:EnableMouse(true)
     row:SetScript("OnEnter", function(s)
       if not s.c then return end
@@ -1005,6 +1095,7 @@ function G.Fill()
   local f, unknown, keys = G.Filled()
   local p, waiting = G.Pending()
   G.tmplBtn:SetText(t.name .. " (" .. t.size .. ")  v")
+  local fs = G.tmplBtn:GetFontString(); if fs then fs:SetWidth(215); fs:SetWordWrap(false) end
   local keyOn = t.keyReq and g.keyReq ~= false
   G.keyChk:SetChecked(keyOn); G.selfKeyChk:SetChecked(g.selfKey and true or false)
   for _, w in ipairs({ G.keyChk, G.keyLbl, G.selfKeyChk, G.selfKeyLbl }) do w:SetShown(t.keyReq and true or false) end

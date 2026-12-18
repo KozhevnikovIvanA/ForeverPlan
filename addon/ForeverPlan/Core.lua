@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.60.0"
+local VERSION = "0.60.1"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6681,12 +6681,21 @@ do
       if not c.floors[13512] then c.floors[13512] = 198000 end
     end
     c.st = c.st or {}
+    -- 0.60.1: products can be switched off (kept in the list, not searched or posted); Dreamfoil starts off
+    c.off = c.off or {}
+    if not c.v0601 then c.v0601 = true; c.off[13463] = true end
     return c
   end
   function TR.Lot(c, id) c = c or TR.Cfg(); return c.lots[id or c.id] or c.lot or 1 end
   -- per-product live state (not saved): last listed count, sold-out flag, last alert key
   TR.ps = {}
   function TR.PS(id) TR.ps[id] = TR.ps[id] or {}; return TR.ps[id] end
+  -- products being traded now (ticked in the window)
+  function TR.Active()
+    local c, out = TR.Cfg(), {}
+    for _, id in ipairs(c.products) do if not c.off[id] then out[#out + 1] = id end end
+    return out
+  end
   -- craft cost of one unit from the Builder's prices (nil if a reagent has no price)
   function TR.Cost(id)
     if not ns.BB then return nil end
@@ -6824,7 +6833,7 @@ do
         end }
     end
     local best, all = nil, {}
-    for _, id in ipairs(c.products) do
+    for _, id in ipairs(TR.Active()) do
       local ok, d = pcall(TR.DecideFor, id)
       if ok and d then all[id] = d; if not best or d.prio > best.prio then best = d end end
     end
@@ -6907,7 +6916,15 @@ do
       if not row then
         row = CreateFrame("Frame", nil, fset); row:SetSize(700, 20)
         row.bg = row:CreateTexture(nil, "BACKGROUND"); row.bg:SetAllPoints(); row.bg:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.05 or 0)
-        row.nameB = CreateFrame("Button", nil, row); row.nameB:SetSize(136, 18); row.nameB:SetPoint("LEFT", 0, 0)
+        row.on = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate"); row.on:SetSize(18, 18); row.on:SetPoint("LEFT", -2, 0)
+        row.on:SetScript("OnClick", function(b)
+          if not row.id then return end
+          if b:GetChecked() then c.off[row.id] = nil else c.off[row.id] = true end
+          pcall(TR.BuildRows); ns.Refresh()
+        end)
+        row.on:SetScript("OnEnter", function(b) GameTooltip:SetOwner(b, "ANCHOR_LEFT"); GameTooltip:AddLine("Trade this product"); GameTooltip:AddLine("Unticked: not searched, not posted, not counted for the big button.", 0.9, 0.9, 0.9, true); GameTooltip:Show() end)
+        row.on:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        row.nameB = CreateFrame("Button", nil, row); row.nameB:SetSize(120, 18); row.nameB:SetPoint("LEFT", 16, 0)
         row.nameB:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         row.name = row.nameB:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"); row.name:SetAllPoints(); row.name:SetJustifyH("LEFT")
         local function F(k, wd, j)
@@ -6934,6 +6951,8 @@ do
       row.id = id
       row:ClearAllPoints(); row:SetPoint("TOPLEFT", COLS.name - 4, -60 - (i - 1) * 20)
       local nm = ItemName(id) or tostring(id)
+      row.on:SetChecked(not c.off[id])
+      row:SetAlpha(c.off[id] and 0.45 or 1)
       row.name:SetText((id == c.id and "|cffffd100" or "") .. nm:gsub("^Flask of the ", "Fl. "):gsub("^Flask of ", "Fl. "))
       row.nameB:SetScript("OnClick", function(_, btn)
         if btn == "RightButton" then
@@ -6972,7 +6991,9 @@ do
     local c = TR.Cfg()
     for _, row in ipairs(TR.rows) do
       local id = row.id
-      if id and row:IsShown() then
+      if id and row:IsShown() and c.off[id] then
+        row.state:SetText("|cff888888not trading|r"); row.post:SetText("off"); row.post:Disable()
+      elseif id and row:IsShown() then
         local e = ns.ahOpen and TR.Eval(id)
         local d = TR.decisions and TR.decisions[id]
         row.state:SetText(d and d.short or "")
@@ -7029,7 +7050,7 @@ do
   function TR.SearchNext(force)
     local c = TR.Cfg()
     local pick, oldest
-    for _, id in ipairs(c.products) do
+    for _, id in ipairs(TR.Active()) do
       local s0 = ns.searchCache and ns.searchCache[id]
       local t = s0 and s0.time or 0
       if not oldest or t < oldest then pick, oldest = id, t end
@@ -7063,11 +7084,11 @@ do
     local why = PauseReason()
     if not why and ns.RP and ns.RP.lastPress and GetTime() - ns.RP.lastPress < 3 then why = "cancelling (Repost)" end
     if why then SetStatus(("|cffff9900Paused:|r %s"):format(why)) return end
-    local nP = #c.products
+    local nP = #TR.Active()
     if not c.auto then SetStatus("|cff888888Auto-refresh off|r")
     else SetStatus(("|cff33ff33Live|r: %d products, one search every %gs (each refreshed every ~%.0fs), %d searches"):format(nP, c.every, nP * c.every, TR.nSearch)) end
     local anyUnder, anyTop, allTop, anySold = false, false, true, false
-    for _, id in ipairs(c.products) do
+    for _, id in ipairs(TR.Active()) do
       local e = TR.Eval(id)
       local ps = TR.PS(id)
       if e and (e.under or e.shared) then

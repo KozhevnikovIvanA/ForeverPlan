@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.60.1"
+local VERSION = "0.60.2"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -7939,18 +7939,36 @@ do
     end
     return m
   end
+  -- 0.60.2: an unlearned copy on this character can be stale (Blizzard changed the flask recipes on 11 Dec), so
+  -- use this character's learned copy, else any character's learned copy (reagents shown, still "not learned" here)
   function BB.Find(name)
     local lname = name:lower()
     local fb
-    for pname, pr in pairs(CharDB().recipes or {}) do
-      for rid, r in pairs(pr.list or {}) do
-        if r.name and r.name:lower() == lname then
-          if r.learned then return tonumber(rid) or rid, pname, r end
-          fb = fb or { tonumber(rid) or rid, pname, r }
+    local function scan(c, mine)
+      for pname, pr in pairs((c and c.recipes) or {}) do
+        for rid, r in pairs(pr.list or {}) do
+          if r.name and r.name:lower() == lname then
+            if r.learned and mine then return { tonumber(rid) or rid, pname, r } end
+            if r.learned and not mine then
+              local copy = {}
+              for k, v in pairs(r) do copy[k] = v end
+              copy.learned = false
+              return { tonumber(rid) or rid, pname, copy }
+            end
+            if mine then fb = fb or { tonumber(rid) or rid, pname, r } end
+          end
         end
       end
     end
-    if fb then return fb[1], fb[2], fb[3] end
+    local hit = scan(CharDB(), true)
+    if not hit then
+      local me = CharKey()
+      for k, c in pairs(DB.chars or {}) do
+        if k ~= me then hit = scan(c, false); if hit then break end end
+      end
+    end
+    hit = hit or fb
+    if hit then return hit[1], hit[2], hit[3] end
   end
   -- every item in the chain (all options, not just the chosen ones): for the live price search
   function BB.ChainIds(r, makers)

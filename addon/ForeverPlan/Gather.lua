@@ -38,19 +38,37 @@ local function ClassText(class)
   if not class then return "|cff888888?|r" end
   local col = RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
   local nm = class:sub(1, 1) .. class:sub(2):lower()
-  return col and ("|cff%02x%02x%02x%s|r"):format(col.r * 255, col.g * 255, col.b * 255, nm) or nm
+  return col and ("|cff%02x%02x%02x%s|r"):format(math.floor(col.r * 255), math.floor(col.g * 255), math.floor(col.b * 255), nm) or nm
 end
 local function SetRoleIcon(tex, r)
   if not r then tex:Hide(); return end
   tex:Show()
-  if GetTexCoordsForRoleSmallCircle then
+  local ok = GetTexCoordsForRoleSmallCircle and pcall(function()
     tex:SetTexture("Interface\\LFGFrame\\UI-LFG-ICON-PORTRAITROLES")
     tex:SetTexCoord(GetTexCoordsForRoleSmallCircle(ROLE_BLIZ[r]))
-  else
+  end)
+  if not ok then
     tex:SetColorTexture(ROLE_RGB[r][1], ROLE_RGB[r][2], ROLE_RGB[r][3], 0.9)
   end
 end
 local WAIT_S, INVITE_S, MAX_WAIT = 120, 90, 6
+
+-- ---------- secret values ----------
+-- Forever (12.x client) hides some API values from addons while in combat or an instance: they come back as
+-- "secret" values that can be displayed but not tested, compared or used as table keys. Copy out only plain ones.
+local function isSecret(v) return issecretvalue ~= nil and issecretvalue(v) end
+G.isSecret = isSecret
+function G.Clean(t, depth)
+  if isSecret(t) then return nil end
+  if type(t) ~= "table" then return t end
+  local out = {}
+  for k, v in pairs(t) do
+    if not isSecret(k) and not isSecret(v) then
+      if type(v) == "table" then if (depth or 0) < 2 then out[k] = G.Clean(v, (depth or 0) + 1) end else out[k] = v end
+    end
+  end
+  return out
+end
 
 -- ---------- state ----------
 function G.DB()
@@ -186,6 +204,8 @@ end
 
 -- a whisper to you
 function G.OnWhisper(text, sender, guid)
+  if isSecret(text) or isSecret(sender) then G.Log("whisper hidden by the game (combat/instance)"); return end
+  if isSecret(guid) then guid = nil end
   local name = G.Short(sender)
   if not name then return end
   local low = text:lower()
@@ -221,6 +241,7 @@ local function pat(fmt)
 end
 
 function G.OnSystem(text)
+  if isSecret(text) then return end
   G.sysPat = G.sysPat or {
     declined = pat(ERR_DECLINE_GROUP_S), joinedP = pat(ERR_JOINED_GROUP_S), joinedR = pat(ERR_RAID_MEMBER_ADDED_S),
     busy = pat(ERR_ALREADY_IN_GROUP_S), offline = pat(ERR_CHAT_PLAYER_NOT_FOUND_S),
@@ -311,7 +332,9 @@ function G.ItemLevel(c)
   local sum, n, missing = 0, 0, false
   for id in e.ids:gmatch("%d+") do
     id = tonumber(id)
-    local lvl = select(4, GetItemInfo(id))
+    local gii = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    local lvl = gii and select(4, gii(id))
+    if isSecret(lvl) then lvl = nil end
     if lvl and lvl > 0 then sum, n = sum + lvl, n + 1
     else
       missing = true
@@ -517,6 +540,7 @@ function G.GFMember(rid, log)
   local role, class, roles, extra
   if C_LFGList.GetSearchResultPlayerInfo then
     local ok, p = pcall(C_LFGList.GetSearchResultPlayerInfo, rid, 1)
+    p = ok and G.Clean(p) or nil
     if log then G.Log("gf player " .. dump(ok and p)) end
     if ok and type(p) == "table" then
       role, class = p.assignedRole, p.classFilename
@@ -527,6 +551,7 @@ function G.GFMember(rid, log)
   end
   if not class and C_LFGList.GetSearchResultMemberInfo then
     local ok, r1, r2, r3 = pcall(C_LFGList.GetSearchResultMemberInfo, rid, 1)
+    r1, r2, r3 = G.Clean(r1), G.Clean(r2), G.Clean(r3)
     if log then G.Log("gf member " .. dump(r1) .. " " .. tostring(r2) .. " " .. tostring(r3)) end
     if ok then
       if type(r1) == "table" then role, class = r1.assignedRole or r1.role, r1.classFilename or r1.class
@@ -535,6 +560,7 @@ function G.GFMember(rid, log)
   end
   if not class and C_LFGList.GetSearchResultLeaderInfo then
     local ok, li = pcall(C_LFGList.GetSearchResultLeaderInfo, rid)
+    li = ok and G.Clean(li) or nil
     if log then G.Log("gf leader " .. dump(ok and li)) end
     if ok and type(li) == "table" then
       class = li.classFilename
@@ -551,10 +577,13 @@ function G.OnGFResults()
   if not ok then G.Log("gf results error " .. tostring(n)); return end
   results = results or {}
   local solo, soloHere, groups, added = 0, 0, 0, 0
-  local listed = {}
+  local listed, hiddenN = {}, 0
+  results = G.Clean(results) or {}
   for i, rid in ipairs(results) do
     local okI, info = pcall(C_LFGList.GetSearchResultInfo, rid)
-    if okI and info and not info.isDelisted then
+    info = okI and G.Clean(info) or nil
+    if info and not info.leaderName then hiddenN = hiddenN + 1; info = nil end
+    if info and not info.isDelisted then
       if i <= 2 then G.Log("gf raw " .. dump(info)) end
       local here = false
       local acts = info.activityIDs or { info.activityID }
@@ -562,7 +591,7 @@ function G.OnGFResults()
       -- no matching id: fall back to the activity name, then to the listing text
       if not here then
         for _, a in ipairs(acts) do
-          local okA, ai = pcall(C_LFGList.GetActivityInfoTable, a)
+          local okA, ai = pcall(C_LFGList.GetActivityInfoTable, a); ai = okA and G.Clean(ai) or nil
           if okA and ai and G.MatchesTemplate((ai.fullName or ai.shortName or ""):lower()) then here = true end
         end
       end
@@ -590,7 +619,7 @@ function G.OnGFResults()
           -- what they signed up for and what they wrote, for the tooltip
           local names = {}
           for _, a in ipairs(acts) do
-            local okA, ai = pcall(C_LFGList.GetActivityInfoTable, a)
+            local okA, ai = pcall(C_LFGList.GetActivityInfoTable, a); ai = okA and G.Clean(ai) or nil
             names[#names + 1] = okA and ai and (ai.fullName or ai.shortName) or ("activity " .. tostring(a))
           end
           c.acts = table.concat(names, ", ")
@@ -614,7 +643,8 @@ function G.OnGFResults()
   end
   G.gf = { n = #results, solo = solo, soloHere = soloHere, groups = groups, t = time() }
   G.Note(("Group Finder: %d new"):format(added))
-  G.Log(("gf results %d, solo %d (%d here), groups here %d, new %d, delisted %d"):format(#results, solo, soloHere, groups, added, dropped))
+  G.Log(("gf results %d, solo %d (%d here), groups here %d, new %d, delisted %d, hidden %d"):format(#results, solo, soloHere, groups, added, dropped, hiddenN))
+  if hiddenN > 0 and solo == 0 then G.Note("Game hides Group Finder data here (combat/instance)") end
 end
 
 function G.Approve(c)
@@ -695,7 +725,7 @@ function G.GearCell(c)
   else ilT = loading and "|cff888888..|r" or "|cff888888?|r" end
   local v, lbl = G.MainStat(c)
   local ep = tonumber(e.ep) or 0
-  return ilT, v and ("%d |cff999999%s|r"):format(v, lbl) or "", ep > 0 and tostring(ep) or "|cff555555-|r"
+  return ilT, v and ("%d |cff999999%s|r"):format(math.floor(v + 0.5), lbl) or "", ep > 0 and tostring(ep) or "|cff555555-|r"
 end
 
 function G.GearStatus()
@@ -980,6 +1010,7 @@ function G.Fill()
   for i, row in ipairs(G.rows) do
     local c = list[i]
     row.c = c
+    local okRow, errRow = pcall(function()
     if c then
       row.chk:SetChecked(c.sel and true or false)
       local dim = (c.score or 0) < 0
@@ -998,6 +1029,11 @@ function G.Fill()
       row.why:SetText(c.why or "")
       row:Show()
     else row:Hide() end
+    end)
+    if not okRow then
+      row:Show(); row.name:SetText("|cffff5555row error|r"); row.msg:SetText(tostring(errRow))
+      if not G.rowErrLogged then G.rowErrLogged = true; G.Log("row error " .. tostring(errRow)) end
+    end
   end
   G.gearT:SetText(G.GearStatus())
   G.f60Chk:SetChecked(g.f60 and true or false); G.fDistChk:SetChecked(g.fDistinct and true or false)

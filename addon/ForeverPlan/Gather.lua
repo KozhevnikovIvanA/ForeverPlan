@@ -1,5 +1,5 @@
--- ForeverPlan Gather: build a group from LFG chat and whispers.
--- /fpg opens the panel. Ranked candidates from LFG chat and whispers; you whisper them
+-- ForeverPlan Gather: build a group from the Group Finder, /who and whispers.
+-- /fpg opens the panel. Ranked candidates from those sources; you whisper them
 -- (one or a selected batch), replies are read and sorted, and you approve and invite.
 -- Must-haves the addon can't verify (a UBRS key) are only ever claims: they wait for your approval.
 
@@ -137,12 +137,6 @@ function G.MatchesTemplate(low)
   return false
 end
 
-function G.IsLFG(low)
-  if low:find("lf%d*m") or has(low, "lfm") then return false end       -- a group recruiting, not a player
-  if has(low, "lfg") or low:find("^lf ") or has(low, " lf ") or has(low, "looking for") then return true end
-  return false
-end
-
 function G.ClassOf(guid)
   if not guid or guid == "" or not GetPlayerInfoByGUID then return nil end
   local ok, _, class = pcall(GetPlayerInfoByGUID, guid)
@@ -162,29 +156,6 @@ function G.Touch(name, guid, full)
 end
 
 -- someone posted in a public channel
-G.seen = { posts = 0, lfg = 0, match = 0 }
-function G.OnChannel(text, sender, guid)
-  local name = G.Short(sender)
-  if not name or name == UnitName("player") then return end
-  G.seen.posts = G.seen.posts + 1
-  local low = text:lower()
-  if not G.IsLFG(low) then return end
-  G.seen.lfg = G.seen.lfg + 1
-  local exact = G.MatchesTemplate(low)
-  if exact then G.seen.match = G.seen.match + 1 end
-  if not exact and not (has(low, "any") or has(low, "dungeon")) then return end
-  if G.Members()[name] then return end
-  local c = G.Touch(name, guid, sender)
-  if c.state == "joined" then return end
-  c.msg = text
-  c.src = math.max(c.src or 0, exact and 2 or 1)        -- 3 whispered you, 2 LFG for this dungeon, 1 generic LFG
-  local r, said = G.ParseRole(low, c.class)
-  if said or not c.role then c.role = r end
-  local k = G.ParseKey(low)
-  if k ~= nil then c.key = k end
-  G.Dirty()
-end
-
 function G.Classify(low)
   if low:find("^%s*%+") or has(low, "inv") or low:find("%f[%a]yes%f[%A]") or low:find("%f[%a]sure%f[%A]") or low:find("%f[%a]ok%f[%A]")
      or low:find("%f[%a]yep%f[%A]") or has(low, "да") or has(low, "го") or has(low, "invite") then return "yes" end
@@ -201,7 +172,7 @@ function G.OnWhisper(text, sender, guid)
   local c = G.cands[name]
   local contacted = c and (c.state == "whispered" or c.state == "noreply" or c.state == "decision" or c.state == "invited")
   if not contacted then
-    -- unsolicited: only take it if it looks like a reply to our LFM
+    -- unsolicited: only take it if it looks like it is about the group
     if not (has(low, "inv") or G.MatchesTemplate(low) or select(2, G.ParseRole(low))) then return end
     if G.Members()[name] then return end
     c = G.Touch(name, guid, sender)
@@ -272,7 +243,7 @@ function G.Score(c, need, keyUnmet)
     s = s - 500; why[#why + 1] = ROLE_LABEL[r] .. " full"
   end
   s = s + ({ [0] = 0, 15, 40, 60 })[c.src or 1]
-  if c.src == 3 then why[#why + 1] = "whispered you" elseif c.src == 2 then why[#why + 1] = "LFG this" elseif c.src == 0 then why[#why + 1] = "near instance" end
+  if c.src == 3 then why[#why + 1] = "whispered you" elseif c.src == 2 then why[#why + 1] = "listed for this" elseif c.src == 1 then why[#why + 1] = "listed, other" elseif c.src == 0 then why[#why + 1] = "near instance" end
   if c.src == 0 and c.guild and c.guild ~= "" then s = s - 10 end
   local age = (time() - (c.last or time())) / 60
   s = s - math.min(30, age)
@@ -306,7 +277,6 @@ end
 
 -- ---------- actions ----------
 G.DEF_W = 'Hi {name}! LFM {dungeon}{extra}. Reply "inv" for an invite{key}'
-G.DEF_L = 'LFM {dungeon}{extra} - need {need}{keyprio} - /w inv'
 
 function G.Render(tpl, c)
   local t, g = G.T(), G.DB()
@@ -323,7 +293,6 @@ function G.Render(tpl, c)
   return (tpl:gsub("{(%a+)}", function(k) return v[k] or ("{" .. k .. "}") end))
 end
 function G.WhisperText(c) return G.Render(G.DB().wtpl or G.DEF_W, c) end
-function G.LFMText() return G.Render(G.DB().ltpl or G.DEF_L) end
 
 function G.PumpSend()
   if G.sending then return end
@@ -352,12 +321,96 @@ function G.WhisperSelected()
   G.Dirty()
 end
 
-function G.PostLFM()
-  local idx = GetChannelName("LookingForGroup")
-  if not idx or idx == 0 then G.Note("Join the LookingForGroup channel first (/join LookingForGroup)"); return end
-  SendChatMessage(G.LFMText(), "CHANNEL", nil, idx)
-  G.lastPost = time()
-  G.Log("post " .. G.LFMText())
+-- ---------- Group Finder ----------
+local GF_ROLE = { TANK = "tank", HEALER = "heal", DAMAGER = "dps" }
+
+-- category and activity ids matching the current instance
+function G.GFActivities()
+  if not (C_LFGList and C_LFGList.GetAvailableCategories) then return nil end
+  local t = G.T()
+  local words = { t.name:lower() }
+  for _, w in ipairs(t.words) do words[#words + 1] = w:gsub("%s+$", "") end
+  local best
+  local ok, cats = pcall(C_LFGList.GetAvailableCategories)
+  for _, cat in ipairs(ok and cats or {}) do
+    local okA, acts = pcall(C_LFGList.GetAvailableActivities, cat)
+    local ids = {}
+    for _, id in ipairs(okA and acts or {}) do
+      local okI, a = pcall(C_LFGList.GetActivityInfoTable, id)
+      local nm = okI and a and (a.fullName or a.shortName) or ""
+      local low = " " .. nm:lower() .. " "
+      for _, w in ipairs(words) do if w ~= "" and low:find(w, 1, true) then ids[#ids + 1] = id; break end end
+    end
+    if #ids > 0 and (not best or #ids > #best.ids) then best = { cat = cat, ids = ids } end
+  end
+  return best
+end
+
+function G.GFSearch()
+  if not (C_LFGList and C_LFGList.Search) then G.Note("No Group Finder in this client"); G.Log("gf: no C_LFGList.Search"); return end
+  local m = G.GFActivities()
+  if not m then G.Note("No Group Finder activity for " .. G.T().name); G.Log("gf: no activity match"); return end
+  G.gfIds = {}
+  for _, id in ipairs(m.ids) do G.gfIds[id] = true end
+  local ok, err = pcall(C_LFGList.Search, m.cat, m.ids)
+  if not ok then ok, err = pcall(C_LFGList.Search, m.cat) end
+  G.gfT, G.gfCat = time(), m.cat
+  G.Log(("gf search cat %s ids %s ok %s %s"):format(tostring(m.cat), table.concat(m.ids, ","), tostring(ok), tostring(err or "")))
+  if not ok then G.Note("Group Finder search refused") end
+end
+
+local function dump(v, depth)
+  if type(v) ~= "table" then return tostring(v) end
+  if (depth or 0) > 1 then return "{...}" end
+  local out = {}
+  for k, x in pairs(v) do out[#out + 1] = tostring(k) .. "=" .. dump(x, (depth or 0) + 1) end
+  return "{" .. table.concat(out, ",") .. "}"
+end
+
+function G.OnGFResults()
+  local ok, n, results = pcall(C_LFGList.GetSearchResults)
+  if not ok then G.Log("gf results error " .. tostring(n)); return end
+  results = results or {}
+  local solo, soloHere, groups, added = 0, 0, 0, 0
+  for i, rid in ipairs(results) do
+    local okI, info = pcall(C_LFGList.GetSearchResultInfo, rid)
+    if okI and info and not info.isDelisted then
+      if i <= 2 then G.Log("gf raw " .. dump(info)) end
+      local here = false
+      for _, a in ipairs(info.activityIDs or { info.activityID }) do if G.gfIds and G.gfIds[a] then here = true end end
+      local members = info.numMembers or 1
+      if members > 1 then
+        if here then groups = groups + 1 end
+      else
+        solo = solo + 1
+        if here then soloHere = soloHere + 1 end
+        local full = info.leaderName
+        local name = full and G.Short(full)
+        if name and name ~= UnitName("player") and not G.Members()[name] then
+          local r1, r2, r3 = nil, nil, nil
+          local okM; okM, r1, r2, r3 = pcall(C_LFGList.GetSearchResultMemberInfo, rid, 1)
+          if i <= 2 then G.Log("gf member " .. dump(r1) .. " " .. tostring(r2) .. " " .. tostring(r3)) end
+          local role, class
+          if type(r1) == "table" then role, class = r1.assignedRole or r1.role, r1.classFilename or r1.class
+          else role, class = r1, r2 end
+          local isNew = not G.cands[name]
+          local c = G.Touch(name, nil, full)
+          c.class = c.class or class
+          c.role = GF_ROLE[role or ""] or c.role or CLASS_ROLE[class or ""]
+          c.src = math.max(c.src or 0, here and 2 or 1)     -- 2 listed for this instance, 1 listed for something else
+          c.level = info.leaderLevel or c.level
+          local cm = info.comment and info.comment ~= "" and info.comment or nil
+          c.msg = (c.level and ("lvl " .. c.level .. " ") or "") .. (cm or (here and "listed for this" or "listed"))
+          local k = cm and G.ParseKey(cm:lower())
+          if k ~= nil then c.key = k end
+          if isNew then added = added + 1 end
+        end
+      end
+    end
+  end
+  G.gf = { n = #results, solo = solo, soloHere = soloHere, groups = groups, t = time() }
+  G.Note(("Group Finder: %d new"):format(added))
+  G.Log(("gf results %d, solo %d (%d here), groups here %d, new %d"):format(#results, solo, soloHere, groups, added))
 end
 
 function G.WhoScan()
@@ -531,13 +584,9 @@ function G.Build()
   G.status = Txt(f, "s", 0.8, 0.8, 0.8); G.status:SetPoint("LEFT", G.meBtn, "RIGHT", 10, 0); G.status:SetWidth(170)
 
   -- row 3: where people come from
-  G.srcT = Txt(f, "s", 0.8, 0.8, 0.8); G.srcT:SetPoint("TOPLEFT", 12, -86); G.srcT:SetWidth(380); G.srcT:SetWordWrap(false)
-  G.joinBtn = Btn(f, 100, 20, "Join LFG chat", function()
-    if JoinChannelByName then JoinChannelByName("LookingForGroup") elseif JoinPermanentChannel then JoinPermanentChannel("LookingForGroup") end
-    C_Timer.After(1, G.Dirty)
-  end)
-  G.joinBtn:SetPoint("TOPLEFT", 400, -82)
-  G.whoBtn = Btn(f, 100, 20, "Who nearby", G.WhoScan); G.whoBtn:SetPoint("LEFT", G.joinBtn, "RIGHT", 4, 0)
+  G.gfBtn = Btn(f, 150, 20, "Search Group Finder", G.GFSearch); G.gfBtn:SetPoint("TOPLEFT", 12, -82)
+  G.whoBtn = Btn(f, 100, 20, "Who nearby", G.WhoScan); G.whoBtn:SetPoint("LEFT", G.gfBtn, "RIGHT", 4, 0)
+  G.srcT = Txt(f, "s", 0.8, 0.8, 0.8); G.srcT:SetPoint("LEFT", G.whoBtn, "RIGHT", 10, 0); G.srcT:SetWidth(330); G.srcT:SetWordWrap(false)
   G.whoBtn:SetScript("OnEnter", function(s)
     local t = G.T()
     GameTooltip:SetOwner(s, "ANCHOR_BOTTOM"); GameTooltip:AddLine("Who nearby")
@@ -549,7 +598,7 @@ function G.Build()
   -- decisions
   local dh = Txt(f, "s", 1, 0.82, 0); dh:SetPoint("TOPLEFT", 12, -112); dh:SetText("Replied: needs your decision")
   G.decEmpty = Txt(f, "s", 0.55, 0.55, 0.55); G.decEmpty:SetPoint("TOPLEFT", 12, -130)
-  G.decEmpty:SetText("Replies to your whispers and to your LFM post appear here.")
+  G.decEmpty:SetText("Replies to your whispers appear here.")
   for i = 1, 4 do
     local row = CreateFrame("Frame", nil, f); row:SetSize(596, 22); row:SetPoint("TOPLEFT", 12, -106 - i * 22)
     row.t = Txt(row, "s"); row.t:SetPoint("LEFT", 0, 0); row.t:SetWidth(410); row.t:SetWordWrap(false)
@@ -593,14 +642,10 @@ function G.Build()
   end
 
   -- messages (editable): {name} {dungeon} {extra} {key} {need} {keyprio}
-  local wl = Txt(f, "s", 0.6, 0.6, 0.6); wl:SetPoint("BOTTOMLEFT", 12, 98); wl:SetText("Whisper")
+  local wl = Txt(f, "s", 0.6, 0.6, 0.6); wl:SetPoint("BOTTOMLEFT", 12, 72); wl:SetText("Whisper")
   G.wBox = Box(f, 480, function() return G.DB().wtpl or G.DEF_W end, function(v) G.DB().wtpl = (v ~= "" and v ~= G.DEF_W) and v or nil end)
-  G.wBox:SetPoint("BOTTOMLEFT", 70, 94)
+  G.wBox:SetPoint("BOTTOMLEFT", 70, 68)
   G.wReset = Btn(f, 50, 18, "Reset", function() G.DB().wtpl = nil; G.wBox.Reload(); G.Dirty() end); G.wReset:SetPoint("LEFT", G.wBox, "RIGHT", 4, 0)
-  local ll = Txt(f, "s", 0.6, 0.6, 0.6); ll:SetPoint("BOTTOMLEFT", 12, 72); ll:SetText("LFM post")
-  G.lBox = Box(f, 480, function() return G.DB().ltpl or G.DEF_L end, function(v) G.DB().ltpl = (v ~= "" and v ~= G.DEF_L) and v or nil end)
-  G.lBox:SetPoint("BOTTOMLEFT", 70, 68)
-  G.lReset = Btn(f, 50, 18, "Reset", function() G.DB().ltpl = nil; G.lBox.Reload(); G.Dirty() end); G.lReset:SetPoint("LEFT", G.lBox, "RIGHT", 4, 0)
   G.preview = Txt(f, "s", 0.55, 0.75, 1); G.preview:SetPoint("BOTTOMLEFT", 12, 42); G.preview:SetWidth(596); G.preview:SetWordWrap(false)
 
   -- actions
@@ -611,16 +656,15 @@ function G.Build()
     G.Dirty()
   end)
   G.topBtn:SetPoint("LEFT", G.wsBtn, "RIGHT", 6, 0)
-  G.postBtn = Btn(f, 100, 22, "Post LFM", G.PostLFM); G.postBtn:SetPoint("LEFT", G.topBtn, "RIGHT", 6, 0)
   G.clrBtn = Btn(f, 90, 22, "Clear list", function()
     for k, c in pairs(G.cands) do if c.state == "new" or c.state == "noreply" then G.cands[k] = nil end end
     G.Dirty()
   end)
-  G.clrBtn:SetPoint("LEFT", G.postBtn, "RIGHT", 6, 0)
+  G.clrBtn:SetPoint("LEFT", G.topBtn, "RIGHT", 6, 0)
   G.noteFs = Txt(f, "s", 1, 0.5, 0.3); G.noteFs:SetPoint("LEFT", G.clrBtn, "RIGHT", 8, 0); G.noteFs:SetWidth(120)
 
   f:SetScript("OnShow", function()
-    G.extraBox.Reload(); G.wBox.Reload(); G.lBox.Reload(); G.Fill()
+    G.extraBox.Reload(); G.wBox.Reload(); G.Fill()
     if ns and ns.LauncherUpdate then ns.LauncherUpdate() end
   end)
   f:SetScript("OnHide", function() G.menu:Hide(); if ns and ns.LauncherUpdate then ns.LauncherUpdate() end end)
@@ -649,12 +693,11 @@ function G.Fill()
   if unknown > 0 then st[#st + 1] = unknown .. " role guessed" end
   G.status:SetText(table.concat(st, " · "))
 
-  local joined = (GetChannelName("LookingForGroup") or 0) > 0
-  G.joinBtn:SetShown(not joined)
-  if joined then
-    G.srcT:SetText(("|cff66ff66Listening to LFG chat|r: %d posts, %d LFG, %d for %s"):format(G.seen.posts, G.seen.lfg, G.seen.match, t.name))
+  if G.gf then
+    G.srcT:SetText(("Searched %dm ago: %d solo for %s, %d solo other, %d groups recruiting for it"):format(
+      math.floor((time() - G.gf.t) / 60), G.gf.soloHere, t.name, G.gf.solo - G.gf.soloHere, G.gf.groups))
   else
-    G.srcT:SetText("|cffff6666Not in the LookingForGroup channel|r: no one can show up from chat")
+    G.srcT:SetText("|cffffcc00Not searched yet|r: click Search Group Finder")
   end
   G.whoBtn:SetShown(t.zone and true or false)
 
@@ -679,11 +722,10 @@ function G.Fill()
   for _, c in ipairs(list) do if c.sel then nsel = nsel + 1 end end
   G.listEmpty:SetShown(#list == 0)
   if #list == 0 then
-    G.listEmpty:SetText(("No one yet. People are added when they:\n" ..
-      "  1. post \"LFG %s\" (or LFG any dungeon) in the LookingForGroup channel,\n" ..
-      "  2. whisper you, for example in reply to your LFM post (Post LFM below),\n" ..
-      "  3. show up in \"Who nearby\" (players in %s).\n" ..
-      "Leave the panel open or closed: it keeps listening while you play."):format(t.name, t.zone or "the instance zone"))
+    G.listEmpty:SetText(("No one yet. People are added when you:\n" ..
+      "  1. click Search Group Finder: players listed on their own for %s rank first,\n" ..
+      "  2. click Who nearby: level 55-60 players in %s,\n" ..
+      "  or when someone whispers you about the group."):format(t.name, t.zone or "the instance zone"))
   end
   for i, row in ipairs(G.rows) do
     local c = list[i]
@@ -700,7 +742,7 @@ function G.Fill()
   end
   G.wsBtn:SetText(("Whisper selected (%d)"):format(nsel))
   local first = list[1]
-  G.preview:SetText("Preview: " .. G.WhisperText(first) .. "    |    " .. G.LFMText())
+  G.preview:SetText("Preview: " .. G.WhisperText(first))
   G.noteFs:SetText((G.note and time() - (G.noteT or 0) < 8) and G.note or "")
 end
 
@@ -711,7 +753,8 @@ end
 
 -- ---------- events ----------
 local ev = CreateFrame("Frame")
-for _, e in ipairs({ "ADDON_LOADED", "PLAYER_LOGOUT", "CHAT_MSG_CHANNEL", "CHAT_MSG_WHISPER", "CHAT_MSG_SYSTEM", "GROUP_ROSTER_UPDATE", "WHO_LIST_UPDATE" }) do ev:RegisterEvent(e) end
+for _, e in ipairs({ "ADDON_LOADED", "PLAYER_LOGOUT", "CHAT_MSG_WHISPER", "CHAT_MSG_SYSTEM", "GROUP_ROSTER_UPDATE", "WHO_LIST_UPDATE",
+                    "LFG_LIST_SEARCH_RESULTS_RECEIVED", "LFG_LIST_SEARCH_FAILED" }) do ev:RegisterEvent(e) end
 ev:SetScript("OnEvent", function(_, e, ...)
   if e == "ADDON_LOADED" then
     if ... == "ForeverPlan" then G.DB(); C_Timer.NewTicker(5, function() pcall(G.Tick) end) end
@@ -725,7 +768,8 @@ ev:SetScript("OnEvent", function(_, e, ...)
     return
   end
   local ok, err = pcall(function(...)
-    if e == "CHAT_MSG_CHANNEL" then local text, sender = ...; G.OnChannel(text, sender, select(12, ...))
+    if e == "LFG_LIST_SEARCH_RESULTS_RECEIVED" then G.OnGFResults(); G.Dirty()
+    elseif e == "LFG_LIST_SEARCH_FAILED" then G.Note("Group Finder search failed"); G.Log("gf search failed " .. tostring((...)))
     elseif e == "CHAT_MSG_WHISPER" then local text, sender = ...; G.OnWhisper(text, sender, select(12, ...))
     elseif e == "CHAT_MSG_SYSTEM" then G.OnSystem((...))
     elseif e == "WHO_LIST_UPDATE" then G.OnWho(); G.Dirty()

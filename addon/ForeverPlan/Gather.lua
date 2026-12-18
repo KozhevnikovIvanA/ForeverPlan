@@ -250,8 +250,9 @@ end
 local CASTER = { MAGE = true, WARLOCK = true }
 local MELEE = { WARRIOR = true, ROGUE = true, HUNTER = true }
 local HYBRID = { PRIEST = true, PALADIN = true, DRUID = true, SHAMAN = true, WARRIOR = true }
--- points at 0% (fresh 60 in dungeon blues) and 100% (pre-raid best in slot); rough, recalibrate from real lookups
-G.GEAR_REF = { heal = { 250, 800 }, caster = { 150, 500 }, melee = { 800, 1700 }, tank = { 700, 1500 } }
+-- points at 0% and 100%: about the 10th and 95th percentile of 158 players looked up from the Stratholme
+-- Group Finder on 2026-12-18 (healers p50 435, melee p50 592, casters p50 255, tanks p50 ~700)
+G.GEAR_REF = { heal = { 330, 580 }, caster = { 120, 420 }, melee = { 370, 900 }, tank = { 400, 950 } }
 G.GEAR_LABEL = { heal = "healer", caster = "caster", melee = "melee", tank = "tank" }
 
 function G.GearOf(c)
@@ -265,9 +266,9 @@ function G.GearPoints(e)
   local sch = math.max(gv(e, "sch_shadow"), gv(e, "sch_fire"), gv(e, "sch_frost"), gv(e, "sch_arcane"), gv(e, "sch_nature"))
   return {
     heal = gv(e, "heal") + 2.5 * gv(e, "mp5") + 0.5 * gv(e, "int") + 0.25 * gv(e, "spi"),
-    caster = gv(e, "sp") + 0.8 * sch + 0.4 * gv(e, "int") + 10 * gv(e, "scrit") + 12 * gv(e, "shit"),
-    melee = gv(e, "ap") + 2 * gv(e, "str") + 2 * gv(e, "agi") + 30 * gv(e, "crit") + 30 * gv(e, "hit"),
-    tank = 1.5 * gv(e, "sta") + 0.06 * gv(e, "arm") + 2.5 * gv(e, "def") + 25 * (gv(e, "dodge") + gv(e, "parry") + gv(e, "block")),
+    caster = gv(e, "sp") + 0.8 * sch + 0.4 * gv(e, "int") + gv(e, "scrit") + 1.2 * gv(e, "shit"),
+    melee = gv(e, "ap") + 2 * gv(e, "str") + 2 * gv(e, "agi") + 2 * gv(e, "crit") + 2 * gv(e, "hit"),
+    tank = 1.5 * gv(e, "sta") + 0.06 * gv(e, "arm") + 1.5 * gv(e, "def") + 1.5 * (gv(e, "dodge") + gv(e, "parry") + gv(e, "block")),
   }
 end
 local function gpct(x, k) local r = G.GEAR_REF[k]; return math.max(0, math.min(100, (x - r[1]) / (r[2] - r[1]) * 100)) end
@@ -642,9 +643,9 @@ end
 
 local GEAR_KEYS = {
   heal = { { "heal", "healing" }, { "mp5", "mp5" }, { "int", "int" }, { "spi", "spirit" } },
-  caster = { { "sp", "spell dmg" }, { "sch_shadow", "shadow" }, { "sch_fire", "fire" }, { "sch_frost", "frost" }, { "int", "int" }, { "scrit", "spell crit %" }, { "shit", "spell hit %" } },
-  melee = { { "ap", "AP" }, { "str", "str" }, { "agi", "agi" }, { "crit", "crit %" }, { "hit", "hit %" } },
-  tank = { { "sta", "stam" }, { "arm", "armor" }, { "def", "defense" }, { "dodge", "dodge %" }, { "parry", "parry %" }, { "block", "block %" } },
+  caster = { { "sp", "spell dmg" }, { "sch_shadow", "shadow" }, { "sch_fire", "fire" }, { "sch_frost", "frost" }, { "int", "int" }, { "scrit", "spell crit" }, { "shit", "spell hit" } },
+  melee = { { "ap", "AP" }, { "str", "str" }, { "agi", "agi" }, { "crit", "crit" }, { "hit", "hit" } },
+  tank = { { "sta", "stam" }, { "arm", "armor" }, { "def", "defense" }, { "dodge", "dodge" }, { "parry", "parry" }, { "block", "block" } },
 }
 function G.GearTip(c)
   local p, k, e = G.GearScore(c)

@@ -222,6 +222,13 @@ function G.ParseKey(low)
   return true
 end
 
+-- key filter: they said they have a key in a reply, or their listing title/note mentions one
+function G.HasKey(c)
+  if c.key ~= nil then return c.key end
+  local txt = ((c.title or "") .. " " .. (c.note or "") .. " " .. (c.reply or "")):lower()
+  return G.ParseKey(txt) == true
+end
+
 function G.MatchesTemplate(low)
   low = " " .. low .. " "
   for _, w in ipairs(G.T().words) do if has(low, w) then return true end end
@@ -478,7 +485,7 @@ function G.Rank()
   end
   G.hidden = 0
   for _, c in pairs(G.cands) do
-    local hide = (g.f60 and c.level and c.level < 60) or (g.fDistinct and c.class and have[c.class])
+    local hide = (g.f60 and c.level and c.level < 60) or (g.fDistinct and c.class and have[c.class]) or (g.fKey and not G.HasKey(c))
     -- role filter: shown if their role, or any role they listed, is ticked
     local fr = g.fRole
     if not hide and fr and (fr.tank == false or fr.heal == false or fr.dps == false) then
@@ -968,7 +975,7 @@ function G.Build()
 
   -- ranked list: columns
   local COL = { chk = 0, role = 24, name = 108, class = 258, gear = 326, stat = 380, ep = 456, note = 490, why = 604, tell = 654, inv = 712 }
-  local lh = Txt(f, "s", 1, 0.82, 0); lh:SetPoint("TOPLEFT", 12, -204); lh:SetText("Candidates, best first")
+  local lh = Txt(f, "s", 1, 0.82, 0); lh:SetPoint("TOPLEFT", 12, -204); lh:SetText("Candidates")
   local function Filter(key, label, x, tip)
     local cb = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate"); cb:SetSize(20, 20); cb:SetPoint("TOPLEFT", x, -199)
     cb:SetScript("OnClick", function(b) G.DB()[key] = b:GetChecked() and true or nil; G.Dirty() end)
@@ -977,8 +984,9 @@ function G.Build()
     local t = Txt(f, "s"); t:SetPoint("LEFT", cb, "RIGHT", 0, 0); t:SetText(label)
     return cb
   end
-  G.f60Chk = Filter("f60", "60 only", 150, "Hide players below level 60.")
-  G.fDistChk = Filter("fDistinct", "Distinct class", 222, "Hide classes already in your group.")
+  G.f60Chk = Filter("f60", "60 only", 86, "Hide players below level 60.")
+  G.fDistChk = Filter("fDistinct", "Distinct class", 152, "Hide classes already in your group.")
+  G.fKeyChk = Filter("fKey", "Key", 256, "Only players whose listing title or note (or reply) mentions a key (\"key\", \"ключ\"). \"need key\" / \"no key\" don't count.")
   G.fRoleChk = {}
   local rx = 322
   for _, r in ipairs(ROLES) do
@@ -1183,7 +1191,7 @@ function G.Fill()
   elseif asked and wait > 0 then G.gearBtn:SetText(("Looking up %d... %ds"):format(miss, wait))
   elseif asked then G.gearBtn:SetText(("|cff66ff66>> Load gear (%d) <<|r"):format(miss))
   else G.gearBtn:SetText(("Get gear (%d new)"):format(miss)) end
-  G.f60Chk:SetChecked(g.f60 and true or false); G.fDistChk:SetChecked(g.fDistinct and true or false)
+  G.f60Chk:SetChecked(g.f60 and true or false); G.fDistChk:SetChecked(g.fDistinct and true or false); G.fKeyChk:SetChecked(g.fKey and true or false)
   for r, cb in pairs(G.fRoleChk) do cb:SetChecked(not (g.fRole and g.fRole[r] == false)) end
   G.hiddenT:SetText((G.hidden or 0) > 0 and ("(" .. G.hidden .. " hidden)") or "")
   G.wsBtn:SetText(("Whisper selected (%d)"):format(nsel))

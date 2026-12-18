@@ -310,10 +310,10 @@ if ($Test) {
   exit 0
 }
 
-if (Test-Path $LockFile) {
+if (-not $Once -and (Test-Path $LockFile)) {
   if (((Get-Date) - (Get-Item $LockFile).LastWriteTime).TotalMinutes -lt 10) { exit 0 }
 }
-Set-Content -Path $LockFile -Value $PID
+if (-not $Once) { Set-Content -Path $LockFile -Value $PID }
 try {
   $lastMt = 0
   $stop = (Get-Date).AddSeconds($WatchSeconds)
@@ -332,5 +332,5 @@ try {
 } catch {
   Log ("ERROR: " + $_.Exception.Message + " (line " + $_.InvocationInfo.ScriptLineNumber + ")")
 } finally {
-  Remove-Item -Force $LockFile -ErrorAction SilentlyContinue
+  if (-not $Once) { Remove-Item -Force $LockFile -ErrorAction SilentlyContinue }
 }

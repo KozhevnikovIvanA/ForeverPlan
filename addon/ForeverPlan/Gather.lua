@@ -222,11 +222,15 @@ function G.ParseKey(low)
   return true
 end
 
--- key filter: they said they have a key in a reply, or their listing title/note mentions one
+-- key filter: they said they have a key in a reply, or their listing title/note mentions one.
+-- The game hands addons player-written notes/titles as protected strings ("|Kt1458|k"): drawn as text on screen,
+-- unreadable to addons. So a protected note counts as "maybe": kept, since it might say "key".
+local function Protected(x) return type(x) == "string" and x:find("|K", 1, true) ~= nil end
 function G.HasKey(c)
   if c.key ~= nil then return c.key end
   local txt = ((c.title or "") .. " " .. (c.note or "") .. " " .. (c.reply or "")):lower()
-  return G.ParseKey(txt) == true
+  if G.ParseKey(txt) == true then return true end
+  return Protected(c.note) or Protected(c.title)
 end
 
 function G.MatchesTemplate(low)
@@ -986,7 +990,7 @@ function G.Build()
   end
   G.f60Chk = Filter("f60", "60 only", 86, "Hide players below level 60.")
   G.fDistChk = Filter("fDistinct", "Distinct class", 152, "Hide classes already in your group.")
-  G.fKeyChk = Filter("fKey", "Key", 256, "Only players whose listing title or note (or reply) mentions a key (\"key\", \"ключ\"). \"need key\" / \"no key\" don't count.")
+  G.fKeyChk = Filter("fKey", "Key", 256, "Hide players with no note and no key in their reply. The game hides listing notes from addons, so anyone who wrote a note is kept (it may say key): read it in the Listing column or tooltip.")
   G.fRoleChk = {}
   local rx = 322
   for _, r in ipairs(ROLES) do

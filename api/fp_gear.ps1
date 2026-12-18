@@ -32,7 +32,7 @@ $OkTtl = 6 * 3600          # refresh found characters after 6 h
 $ErrTtl = 2 * 3600         # retry not-found / failed lookups after 2 h
 $KeepDays = 14             # forget characters not asked about for 14 days
 $MaxPerPass = 250
-$ParseVer = 3              # bump when stat parsing changes: cached entries from older parsing are looked up again
+$ParseVer = 4              # bump when stat parsing changes: cached entries from older parsing are looked up again
 
 function Log([string]$msg) {
   $line = "{0} {1}" -f (Get-Date).ToString("yyyy-MM-dd HH:mm:ss"), $msg
@@ -183,7 +183,7 @@ function Parse-Text($s, [string]$t) {
 
 function Get-GearStats($j) {
   $s = @{ n = 0; ep = 0; ra = 0; un = 0; shield = 0 }
-  $epics = @()
+  $epics = @(); $ids = @(); $twoH = $false; $offHand = $false; $mhId = $null
   foreach ($it in @($j.equipped_items)) {
     if (-not $it) { continue }
     $slot = "$($it.slot.type)"
@@ -196,6 +196,9 @@ function Get-GearStats($j) {
       "UNCOMMON" { $s.un += 1 }
     }
     if ("$($it.inventory_type.type)" -eq "SHIELD") { $s.shield = 1 }
+    if ($it.item -and $it.item.id) { $ids += [string]$it.item.id }          # item level is read in game (the API gives none)
+    if ($slot -eq "MAIN_HAND") { $mhId = [string]$it.item.id; if ("$($it.inventory_type.type)" -eq "TWOHWEAPON") { $twoH = $true } }
+    if ($slot -eq "OFF_HAND") { $offHand = $true }
     if ($it.armor -and $it.armor.value) { Add-To $s "arm" $it.armor.value }
     foreach ($st in @($it.stats)) {
       if (-not $st -or $st.is_negated) { continue }
@@ -209,6 +212,8 @@ function Get-GearStats($j) {
     foreach ($en in @($it.enchantments)) { if ($en) { Parse-Text $s "$($en.display_string)" } }
   }
   $s.epics = ($epics | Select-Object -First 8) -join ", "
+  if ($twoH -and -not $offHand -and $mhId) { $ids += $mhId }               # a two-hander counts twice in the average
+  $s.ids = $ids -join ","
   return $s
 }
 

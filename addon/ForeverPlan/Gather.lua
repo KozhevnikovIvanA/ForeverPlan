@@ -8,21 +8,21 @@ local G = { cands = {}, order = {}, sendQ = {}, keyOk = {}, roleOf = {}, rows = 
 ForeverPlanGather = G
 
 G.TEMPLATES = {
-  { key = "ubrs", zone = "Blackrock Mountain",   name = "UBRS",            size = 10, tank = 1, heal = 2, dps = 7, keyReq = true,
+  { key = "ubrs", ilvl = 58, zone = "Blackrock Mountain",   name = "UBRS",            size = 10, tank = 1, heal = 2, dps = 7, keyReq = true,
     words = { "ubrs", "upper", "rend", "drakk", "drakkisath", "beast", "seal" } },
-  { key = "lbrs", zone = "Blackrock Mountain",   name = "LBRS",            size = 5,  tank = 1, heal = 1, dps = 3,
+  { key = "lbrs", ilvl = 57, zone = "Blackrock Mountain",   name = "LBRS",            size = 5,  tank = 1, heal = 1, dps = 3,
     words = { "lbrs", "lower" } },
-  { key = "strat", zone = "Eastern Plaguelands",  name = "Stratholme",      size = 5,  tank = 1, heal = 1, dps = 3,
+  { key = "strat", ilvl = 57, zone = "Eastern Plaguelands",  name = "Stratholme",      size = 5,  tank = 1, heal = 1, dps = 3,
     words = { "strat", "stratholme", "strath", "baron", "live", "ud strat" } },
-  { key = "scholo", zone = "Western Plaguelands", name = "Scholomance",     size = 5,  tank = 1, heal = 1, dps = 3,
+  { key = "scholo", ilvl = 57, zone = "Western Plaguelands", name = "Scholomance",     size = 5,  tank = 1, heal = 1, dps = 3,
     words = { "scholo", "scholomance", "sholo" } },
-  { key = "dm", zone = "Feralas",     name = "Dire Maul",       size = 5,  tank = 1, heal = 1, dps = 3,
+  { key = "dm", ilvl = 57, zone = "Feralas",     name = "Dire Maul",       size = 5,  tank = 1, heal = 1, dps = 3,
     words = { "dm ", "dme", "dmw", "dmn", "dire maul", "tribute" } },
-  { key = "ony", zone = "Dustwallow Marsh",    name = "Onyxia",          size = 40, tank = 3, heal = 9, dps = 28,
+  { key = "ony", ilvl = 62, zone = "Dustwallow Marsh",    name = "Onyxia",          size = 40, tank = 3, heal = 9, dps = 28,
     words = { "ony", "onyxia" } },
-  { key = "hyjal", zone = "Mount Hyjal",  name = "Hyjal Summit",    size = 20, tank = 2, heal = 5, dps = 13,
+  { key = "hyjal", ilvl = 63, zone = "Mount Hyjal",  name = "Hyjal Summit",    size = 20, tank = 2, heal = 5, dps = 13,
     words = { "hyjal", "hs " } },
-  { key = "barrow", name = "Barrow Deeps",    size = 10, tank = 2, heal = 3, dps = 5,
+  { key = "barrow", ilvl = 60, name = "Barrow Deeps",    size = 10, tank = 2, heal = 3, dps = 5,
     words = { "barrow", "bd " } },
 }
 
@@ -300,6 +300,42 @@ function G.GearRole(c)
   return best
 end
 
+-- average item level of the equipped items: the API has no item levels, so the item IDs from the
+-- lookup are read through the game's own item cache (GetItemInfo); uncached items arrive a moment later
+G.ilvlCache = {}
+function G.ItemLevel(c)
+  local e = G.GearOf(c)
+  if not e or type(e.ids) ~= "string" or e.ids == "" then return nil end
+  local hit = G.ilvlCache[e.ids]
+  if hit then return hit end
+  local sum, n, missing = 0, 0, false
+  for id in e.ids:gmatch("%d+") do
+    id = tonumber(id)
+    local lvl = select(4, GetItemInfo(id))
+    if lvl and lvl > 0 then sum, n = sum + lvl, n + 1
+    else
+      missing = true
+      if C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, id) end
+    end
+  end
+  if missing or n == 0 then return nil, true end
+  local v = math.floor(sum / n * 10 + 0.5) / 10
+  G.ilvlCache[e.ids] = v
+  return v
+end
+
+-- the main stat for the role, as a plain number
+function G.MainStat(c, role)
+  local e = G.GearOf(c)
+  if not e or tonumber(e.st) ~= 200 then return nil end
+  local _, k = G.GearScore(c, role)
+  if k == "heal" then return gv(e, "heal"), "heal"
+  elseif k == "tank" then return gv(e, "sta"), "stam"
+  elseif k == "caster" then
+    return gv(e, "sp") + math.max(gv(e, "sch_shadow"), gv(e, "sch_fire"), gv(e, "sch_frost"), gv(e, "sch_arcane"), gv(e, "sch_nature")), "sp"
+  else return gv(e, "ap") + 2 * gv(e, "str") + 2 * gv(e, "agi"), "ap" end
+end
+
 -- names for the PC lookup, written to SavedVariables on /reload or logout
 function G.GearRequest()
   local names, seen = {}, {}
@@ -327,8 +363,14 @@ function G.Score(c, need, keyUnmet)
   elseif r then
     s = s - 500; why[#why + 1] = ROLE_LABEL[r] .. " full"
   end
-  local gp = G.GearScore(c, r)
-  if gp then s = s + math.floor((gp - 50) * 1.2); why[#why + 1] = "gear " .. gp .. "%" end
+  local il = G.ItemLevel(c)
+  if il then
+    local ref = G.T().ilvl or 58
+    s = s + math.max(-60, math.min(60, math.floor((il - ref) * 10))); why[#why + 1] = "ilvl " .. il
+  else
+    local gp = G.GearScore(c, r)
+    if gp then s = s + math.floor((gp - 50) * 1.2); why[#why + 1] = "gear " .. gp .. "%" end
+  end
   s = s + (({ [0] = 0, 15, 40, 60 })[c.src or 1] or 0)
   if c.src == 3 then why[#why + 1] = "whispered you" elseif c.src == 2 then why[#why + 1] = "listed for this" elseif c.src == 1 then why[#why + 1] = "listed, other" end
   local age = (time() - (c.last or time())) / 60
@@ -618,15 +660,21 @@ local function ago(t)
   return m < 60 and (m .. "m") or (math.floor(m / 60) .. "h")
 end
 
+-- returns item level text, main stat text, epics text
 function G.GearCell(c)
-  local p, _, e = G.GearScore(c)
-  if p then
-    local col = p >= 70 and "|cff66ff66" or p >= 40 and "|cffffcc00" or "|cffff7744"
-    local ep = tonumber(e.ep) or 0
-    return col .. p .. "%|r", ep > 0 and tostring(ep) or "|cff555555-|r"
-  end
-  if e then return "|cff888888n/a|r", "" end
-  return "|cff888888...|r", ""
+  local e = G.GearOf(c)
+  if not e then return "|cff888888...|r", "", "" end
+  if tonumber(e.st) ~= 200 then return "|cff888888n/a|r", "", "" end
+  local il, loading = G.ItemLevel(c)
+  local ilT
+  if il then
+    local ref = G.T().ilvl or 58
+    local col = il >= ref + 4 and "|cff66ff66" or il >= ref and "|cffffcc00" or "|cffff7744"
+    ilT = col .. ("%.1f"):format(il) .. "|r"
+  else ilT = loading and "|cff888888..|r" or "|cff888888?|r" end
+  local v, lbl = G.MainStat(c)
+  local ep = tonumber(e.ep) or 0
+  return ilT, v and ("%d |cff999999%s|r"):format(v, lbl) or "", ep > 0 and tostring(ep) or "|cff555555-|r"
 end
 
 function G.GearStatus()
@@ -650,7 +698,8 @@ local GEAR_KEYS = {
 function G.GearTip(c)
   local p, k, e = G.GearScore(c)
   if p then
-    GameTooltip:AddLine(("Gear %d%% as %s (looked up %s ago): %d epic, %d rare, %d green"):format(p, G.GEAR_LABEL[k], ago(e.t),
+    local il = G.ItemLevel(c)
+    GameTooltip:AddLine(("Avg item level %s (%s needs ~%d); looked up %s ago: %d epic, %d rare, %d green"):format(il and ("%.1f"):format(il) or "loading", G.T().name, G.T().ilvl or 58, ago(e.t),
       tonumber(e.ep) or 0, tonumber(e.ra) or 0, tonumber(e.un) or 0), 1, 0.82, 0, true)
     local parts = {}
     for _, kv in ipairs(GEAR_KEYS[k]) do local x = tonumber(e[kv[1]]); if x and x ~= 0 then parts[#parts + 1] = kv[2] .. " " .. math.floor(x + 0.5) end end
@@ -759,12 +808,12 @@ function G.Build()
   end
 
   -- ranked list: columns
-  local COL = { chk = 0, role = 24, name = 108, class = 262, gear = 336, ep = 388, note = 428, why = 620 }
+  local COL = { chk = 0, role = 24, name = 108, class = 258, gear = 326, stat = 380, ep = 456, note = 490, why = 640 }
   local lh = Txt(f, "s", 1, 0.82, 0); lh:SetPoint("TOPLEFT", 12, -204); lh:SetText("Candidates, best first")
   G.gearT = Txt(f, "s", 0.8, 0.8, 0.8); G.gearT:SetPoint("TOPRIGHT", -14, -204); G.gearT:SetWidth(420); G.gearT:SetJustifyH("RIGHT"); G.gearT:SetWordWrap(false)
   local hdr = CreateFrame("Frame", nil, f); hdr:SetSize(760, 18); hdr:SetPoint("TOPLEFT", 12, -220)
   local hbg = hdr:CreateTexture(nil, "BACKGROUND"); hbg:SetAllPoints(); hbg:SetColorTexture(1, 1, 1, 0.08)
-  for _, h in ipairs({ { "role", "Role (click)" }, { "name", "Name" }, { "class", "Class" }, { "gear", "Gear" }, { "ep", "Epic" }, { "note", "Listing" }, { "why", "Why this rank" } }) do
+  for _, h in ipairs({ { "role", "Role (click)" }, { "name", "Name" }, { "class", "Class" }, { "gear", "Avg ilvl" }, { "stat", "Main stat" }, { "ep", "Epic" }, { "note", "Listing" }, { "why", "Why this rank" } }) do
     local t = Txt(hdr, "s", 0.7, 0.7, 0.7); t:SetPoint("LEFT", COL[h[1]] + 2, 0); t:SetText(h[2])
   end
   G.listEmpty = Txt(f, "s", 0.55, 0.55, 0.55); G.listEmpty:SetPoint("TOPLEFT", 14, -246); G.listEmpty:SetWidth(740); G.listEmpty:SetJustifyV("TOP")
@@ -782,12 +831,13 @@ function G.Build()
       local i2 = 1; for k, r in ipairs(ROLES) do if r == c.role then i2 = k end end
       c.role, c.roleFix, c.roleGear, c.roleUser = ROLES[i2 % 3 + 1], true, nil, true; G.Dirty()
     end)
-    row.name = Txt(row, "m"); row.name:SetPoint("LEFT", COL.name, 0); row.name:SetWidth(150); row.name:SetWordWrap(false)
-    row.class = Txt(row, "s"); row.class:SetPoint("LEFT", COL.class, 0); row.class:SetWidth(70); row.class:SetWordWrap(false)
-    row.gear = Txt(row, "m"); row.gear:SetPoint("LEFT", COL.gear, 0); row.gear:SetWidth(48); row.gear:SetJustifyH("RIGHT"); row.gear:SetWordWrap(false)
-    row.ep = Txt(row, "s", 0.64, 0.21, 0.93); row.ep:SetPoint("LEFT", COL.ep, 0); row.ep:SetWidth(30); row.ep:SetJustifyH("CENTER")
-    row.msg = Txt(row, "s", 0.78, 0.78, 0.78); row.msg:SetPoint("LEFT", COL.note, 0); row.msg:SetWidth(186); row.msg:SetWordWrap(false)
-    row.why = Txt(row, "s", 0.55, 0.85, 0.55); row.why:SetPoint("LEFT", COL.why, 0); row.why:SetWidth(138); row.why:SetWordWrap(false)
+    row.name = Txt(row, "m"); row.name:SetPoint("LEFT", COL.name, 0); row.name:SetWidth(146); row.name:SetWordWrap(false)
+    row.class = Txt(row, "s"); row.class:SetPoint("LEFT", COL.class, 0); row.class:SetWidth(66); row.class:SetWordWrap(false)
+    row.gear = Txt(row, "m"); row.gear:SetPoint("LEFT", COL.gear, 0); row.gear:SetWidth(44); row.gear:SetJustifyH("RIGHT"); row.gear:SetWordWrap(false)
+    row.stat = Txt(row, "s"); row.stat:SetPoint("LEFT", COL.stat, 0); row.stat:SetWidth(72); row.stat:SetJustifyH("RIGHT"); row.stat:SetWordWrap(false)
+    row.ep = Txt(row, "s", 0.64, 0.21, 0.93); row.ep:SetPoint("LEFT", COL.ep, 0); row.ep:SetWidth(28); row.ep:SetJustifyH("CENTER")
+    row.msg = Txt(row, "s", 0.78, 0.78, 0.78); row.msg:SetPoint("LEFT", COL.note, 0); row.msg:SetWidth(146); row.msg:SetWordWrap(false)
+    row.why = Txt(row, "s", 0.55, 0.85, 0.55); row.why:SetPoint("LEFT", COL.why, 0); row.why:SetWidth(120); row.why:SetWordWrap(false)
     row:EnableMouse(true)
     row:SetScript("OnEnter", function(s)
       if not s.c then return end
@@ -905,8 +955,8 @@ function G.Fill()
       end
       row.roleT:SetText(RoleText(c.role) .. (c.roleGear and "|cffaaaaaa*|r" or "") .. extra)
       row.class:SetText(ClassText(c.class))
-      local gtxt, etxt = G.GearCell(c)
-      row.gear:SetText(gtxt); row.ep:SetText(etxt)
+      local gtxt, stxt, etxt = G.GearCell(c)
+      row.gear:SetText(gtxt); row.stat:SetText(stxt); row.ep:SetText(etxt)
       row.msg:SetText(c.msg or c.reply or "")
       row.why:SetText(c.why or "")
       row:Show()
@@ -927,7 +977,7 @@ end
 -- ---------- events ----------
 local ev = CreateFrame("Frame")
 for _, e in ipairs({ "ADDON_LOADED", "PLAYER_LOGOUT", "CHAT_MSG_WHISPER", "CHAT_MSG_SYSTEM", "GROUP_ROSTER_UPDATE",
-                    "LFG_LIST_SEARCH_RESULTS_RECEIVED", "LFG_LIST_SEARCH_FAILED", "ADDON_ACTION_BLOCKED" }) do ev:RegisterEvent(e) end
+                    "LFG_LIST_SEARCH_RESULTS_RECEIVED", "LFG_LIST_SEARCH_FAILED", "ADDON_ACTION_BLOCKED", "GET_ITEM_INFO_RECEIVED" }) do ev:RegisterEvent(e) end
 ev:SetScript("OnEvent", function(_, e, ...)
   if e == "ADDON_LOADED" then
     if ... == "ForeverPlan" then
@@ -954,6 +1004,8 @@ ev:SetScript("OnEvent", function(_, e, ...)
     elseif e == "LFG_LIST_SEARCH_FAILED" then G.Note("Group Finder search failed"); G.Log("gf search failed " .. tostring((...)))
     elseif e == "CHAT_MSG_WHISPER" then local text, sender = ...; G.OnWhisper(text, sender, select(12, ...))
     elseif e == "CHAT_MSG_SYSTEM" then G.OnSystem((...))
+    elseif e == "GET_ITEM_INFO_RECEIVED" then
+      if not G.itemT then G.itemT = true; C_Timer.After(0.5, function() G.itemT = nil; G.Dirty() end) end
     elseif e == "ADDON_ACTION_BLOCKED" then local who, fn = ...; if who == "ForeverPlan" then G.Log("blocked " .. tostring(fn)); G.Note("Blocked: " .. tostring(fn)) end
     elseif e == "GROUP_ROSTER_UPDATE" then
       for name in pairs(G.Members()) do local c = G.cands[name]; if c and c.state ~= "joined" then c.state = "joined"; if c.role then G.roleOf[name] = c.role end end end

@@ -849,7 +849,20 @@ function G.Build()
 
   -- row 3: where people come from
   G.gfBtn = Btn(f, 150, 20, "Search Group Finder", G.GFSearch); G.gfBtn:SetPoint("TOPLEFT", 12, -82)
-  G.srcT = Txt(f, "s", 0.8, 0.8, 0.8); G.srcT:SetPoint("LEFT", G.gfBtn, "RIGHT", 10, 0); G.srcT:SetWidth(590); G.srcT:SetWordWrap(false)
+  G.srcT = Txt(f, "s", 0.8, 0.8, 0.8); G.srcT:SetPoint("LEFT", G.gfBtn, "RIGHT", 10, 0); G.srcT:SetWidth(430)
+  -- gear round trip in one button: saves the names, reloads; the PC script answers in a few seconds; click again to load
+  G.gearBtn = Btn(f, 170, 20, "", function()
+    G.DB().gearAskT = time()
+    local reload = (C_UI and C_UI.Reload) or ReloadUI
+    reload()
+  end)
+  G.gearBtn:SetPoint("TOPRIGHT", -14, -82)
+  G.gearBtn:SetScript("OnEnter", function(s)
+    GameTooltip:SetOwner(s, "ANCHOR_BOTTOM"); GameTooltip:AddLine("Gear lookup")
+    GameTooltip:AddLine("Reloads the UI so the PC script sees the names (it looks up about 25 per second). Click again a few seconds later to load what it found.", 0.9, 0.9, 0.9, true)
+    GameTooltip:Show()
+  end)
+  G.gearBtn:SetScript("OnLeave", function() GameTooltip:Hide() end); G.srcT:SetWordWrap(false)
 
   -- decisions
   local dh = Txt(f, "s", 1, 0.82, 0); dh:SetPoint("TOPLEFT", 12, -112); dh:SetText("Replied: needs your decision")
@@ -1070,6 +1083,12 @@ function G.Fill()
     end
   end
   G.gearT:SetText(G.GearStatus())
+  local miss = 0
+  for _, c in pairs(G.cands) do if not G.GearOf(c) then miss = miss + 1 end end
+  local asked = g.gearAskT and time() - g.gearAskT < 300
+  if miss == 0 then G.gearBtn:SetText("|cff66ff66Gear up to date|r")
+  elseif asked then G.gearBtn:SetText(("Load gear (%d waiting)"):format(miss))
+  else G.gearBtn:SetText(("Get gear (%d new)"):format(miss)) end
   G.f60Chk:SetChecked(g.f60 and true or false); G.fDistChk:SetChecked(g.fDistinct and true or false)
   for r, cb in pairs(G.fRoleChk) do cb:SetChecked(not (g.fRole and g.fRole[r] == false)) end
   G.hiddenT:SetText((G.hidden or 0) > 0 and ("(" .. G.hidden .. " hidden)") or "")

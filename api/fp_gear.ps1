@@ -28,7 +28,8 @@ $LogFile = Join-Path $Here "gear.log"
 $LockFile = Join-Path $Here "gear.lock"
 $RawDir = Join-Path $Here "gear_raw"
 $TokenFile = Join-Path $Here "token.json"
-$OkTtl = 6 * 3600          # refresh found characters after 6 h
+$OkTtl = 24 * 3600         # refresh found characters after 24 h (gear changes slowly; ilvl is read live in game)
+$Parallel = 8              # lookups in flight at once (Blizzard allows 100/s)
 $ErrTtl = 2 * 3600         # retry not-found / failed lookups after 2 h
 $KeepDays = 14             # forget characters not asked about for 14 days
 $MaxPerPass = 250
@@ -256,6 +257,13 @@ function Lookup([string]$name, [switch]$SaveRaw) {
   $e = [ordered]@{ t = (Now); asked = (Now); v = $ParseVer }
   if ($name -notmatch '[-\s]') { $e.st = 400; $e.err = "no surname in name"; return [pscustomobject]$e }
   $r = Invoke-Profile "/profile/wow/character/$slug/equipment"
+  return Parse-Result $name $r.status $r.text -SaveRaw:$SaveRaw
+}
+
+function Parse-Result([string]$name, [int]$status, [string]$text, [switch]$SaveRaw) {
+  $slug = Get-Slug $name
+  $e = [ordered]@{ t = (Now); asked = (Now); v = $ParseVer }
+  $r = @{ status = $status; text = $text }
   $e.st = $r.status
   if ($SaveRaw -or ($r.status -eq 200 -and -not (Test-Path (Join-Path $RawDir "_sample.json")))) {
     if (-not (Test-Path $RawDir)) { New-Item -ItemType Directory -Path $RawDir | Out-Null }
@@ -288,27 +296,62 @@ function Read-Request($svFile) {
   return @($m.Groups[1].Value -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
 }
 
+# many lookups at once: $Parallel requests in flight, then the next batch
+function Fetch-Many([string[]]$names) {
+  $out = @{}
+  $token = Get-Token
+  for ($i = 0; $i -lt $names.Count; $i += $Parallel) {
+    $chunk = @($names[$i..([Math]::Min($i + $Parallel, $names.Count) - 1)])
+    $jobs = @()
+    foreach ($n in $chunk) {
+      if ($n -notmatch '[-\s]') { $out[$n] = Parse-Result $n 400 ""; continue }
+      $url = "$ApiBase/profile/wow/character/$(Get-Slug $n)/equipment?namespace=$Namespace&locale=en_GB"
+      $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, $url)
+      $req.Headers.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", $token)
+      $jobs += @{ n = $n; task = $http.SendAsync($req) }
+    }
+    if ($jobs.Count -eq 0) { continue }
+    try { [void][System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($jobs | ForEach-Object { $_.task }), 30000) } catch { }
+    foreach ($j in $jobs) {
+      $st = 0; $text = ""
+      if ($j.task.Status -eq "RanToCompletion") { $resp = $j.task.Result; $st = [int]$resp.StatusCode; $text = $resp.Content.ReadAsStringAsync().Result }
+      if ($st -eq 401 -or $st -eq 429 -or $st -eq 0) {        # token expired, throttled or dropped: one retry on its own
+        if ($st -eq 401) { $token = Get-Token -Force }
+        $r = Invoke-Profile "/profile/wow/character/$(Get-Slug $j.n)/equipment"; $st = $r.status; $text = $r.text
+      }
+      $out[$j.n] = Parse-Result $j.n $st $text
+    }
+  }
+  return $out
+}
+
 function Run-Pass($names) {
   $cache = Load-Cache
   $now = Now
   $fetched = 0; $found = 0; $missing = 0
+  $want = @()
   foreach ($n in $names) {
     $e = $cache[$n]
     if ($e) { $e | Add-Member -NotePropertyName asked -NotePropertyValue $now -Force }
     $ttl = if ($e -and $e.st -eq 200) { $OkTtl } else { $ErrTtl }
     if ($e -and ($now - [long]$e.t) -lt $ttl -and [int]$e.v -eq $ParseVer) { continue }
-    if ($fetched -ge $MaxPerPass) { break }
-    $e = Lookup $n
-    $cache[$n] = $e
-    $fetched++
-    if ($e.st -eq 200) { $found++ } else { $missing++; Log ("{0}: {1}" -f $n, $e.err) }
-    Start-Sleep -Milliseconds 120
+    if ($want.Count -ge $MaxPerPass) { break }
+    $want += $n
+  }
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  if ($want.Count -gt 0) {
+    $res = Fetch-Many $want
+    foreach ($n in $want) {
+      $e = $res[$n]; if (-not $e) { continue }
+      $cache[$n] = $e; $fetched++
+      if ($e.st -eq 200) { $found++ } else { $missing++; Log ("{0}: {1}" -f $n, $e.err) }
+    }
   }
   foreach ($k in @($cache.Keys)) { if ($now - [long]$cache[$k].asked -gt $KeepDays * 86400) { $cache.Remove($k) } }
   Save-Cache $cache
   if ($fetched -gt 0 -or -not (Test-Path $OutLua)) {
     Write-Lua $cache
-    Log ("looked up {0}: {1} found, {2} not; {3} asked, {4} in GatherGear.lua. /reload to see them." -f $fetched, $found, $missing, $names.Count, $cache.Count)
+    Log ("looked up {0} in {5:N1} s: {1} found, {2} not; {3} asked, {4} in GatherGear.lua. /reload to see them." -f $fetched, $found, $missing, $names.Count, $cache.Count, $sw.Elapsed.TotalSeconds)
   }
   if ($script:Unknown.Count -gt 0) {
     Log ("unmapped stat types: " + (($script:Unknown.Keys | ForEach-Object { "$_ ($($script:Unknown[$_]))" }) -join "; "))
@@ -343,7 +386,7 @@ try {
     }
     if ($Once) { break }
     Set-Content -Path $LockFile -Value $PID
-    Start-Sleep -Seconds 3
+    Start-Sleep -Milliseconds 700
   } while ((Get-Date) -lt $stop)
 } catch {
   Log ("ERROR: " + $_.Exception.Message + " (line " + $_.InvocationInfo.ScriptLineNumber + ")")

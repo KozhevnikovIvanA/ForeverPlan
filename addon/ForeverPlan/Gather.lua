@@ -8,19 +8,19 @@ local G = { cands = {}, order = {}, sendQ = {}, keyOk = {}, roleOf = {}, rows = 
 ForeverPlanGather = G
 
 G.TEMPLATES = {
-  { key = "ubrs",   name = "UBRS",            size = 10, tank = 1, heal = 2, dps = 7, keyReq = true,
+  { key = "ubrs", zone = "Blackrock Mountain",   name = "UBRS",            size = 10, tank = 1, heal = 2, dps = 7, keyReq = true,
     words = { "ubrs", "upper", "rend", "drakk", "drakkisath", "beast", "seal" } },
-  { key = "lbrs",   name = "LBRS",            size = 5,  tank = 1, heal = 1, dps = 3,
+  { key = "lbrs", zone = "Blackrock Mountain",   name = "LBRS",            size = 5,  tank = 1, heal = 1, dps = 3,
     words = { "lbrs", "lower" } },
-  { key = "strat",  name = "Stratholme",      size = 5,  tank = 1, heal = 1, dps = 3,
+  { key = "strat", zone = "Eastern Plaguelands",  name = "Stratholme",      size = 5,  tank = 1, heal = 1, dps = 3,
     words = { "strat", "stratholme", "strath", "baron", "live", "ud strat" } },
-  { key = "scholo", name = "Scholomance",     size = 5,  tank = 1, heal = 1, dps = 3,
+  { key = "scholo", zone = "Western Plaguelands", name = "Scholomance",     size = 5,  tank = 1, heal = 1, dps = 3,
     words = { "scholo", "scholomance", "sholo" } },
-  { key = "dm",     name = "Dire Maul",       size = 5,  tank = 1, heal = 1, dps = 3,
+  { key = "dm", zone = "Feralas",     name = "Dire Maul",       size = 5,  tank = 1, heal = 1, dps = 3,
     words = { "dm ", "dme", "dmw", "dmn", "dire maul", "tribute" } },
-  { key = "ony",    name = "Onyxia",          size = 40, tank = 3, heal = 9, dps = 28,
+  { key = "ony", zone = "Dustwallow Marsh",    name = "Onyxia",          size = 40, tank = 3, heal = 9, dps = 28,
     words = { "ony", "onyxia" } },
-  { key = "hyjal",  name = "Hyjal Summit",    size = 20, tank = 2, heal = 5, dps = 13,
+  { key = "hyjal", zone = "Mount Hyjal",  name = "Hyjal Summit",    size = 20, tank = 2, heal = 5, dps = 13,
     words = { "hyjal", "hs " } },
   { key = "barrow", name = "Barrow Deeps",    size = 10, tank = 2, heal = 3, dps = 5,
     words = { "barrow", "bd " } },
@@ -162,12 +162,16 @@ function G.Touch(name, guid, full)
 end
 
 -- someone posted in a public channel
+G.seen = { posts = 0, lfg = 0, match = 0 }
 function G.OnChannel(text, sender, guid)
   local name = G.Short(sender)
   if not name or name == UnitName("player") then return end
+  G.seen.posts = G.seen.posts + 1
   local low = text:lower()
   if not G.IsLFG(low) then return end
+  G.seen.lfg = G.seen.lfg + 1
   local exact = G.MatchesTemplate(low)
+  if exact then G.seen.match = G.seen.match + 1 end
   if not exact and not (has(low, "any") or has(low, "dungeon")) then return end
   if G.Members()[name] then return end
   local c = G.Touch(name, guid, sender)
@@ -267,8 +271,9 @@ function G.Score(c, need, keyUnmet)
   elseif r then
     s = s - 500; why[#why + 1] = ROLE_LABEL[r] .. " full"
   end
-  s = s + ({ 15, 40, 60 })[c.src or 1]
-  if c.src == 3 then why[#why + 1] = "whispered you" elseif c.src == 2 then why[#why + 1] = "LFG this" end
+  s = s + ({ [0] = 0, 15, 40, 60 })[c.src or 1]
+  if c.src == 3 then why[#why + 1] = "whispered you" elseif c.src == 2 then why[#why + 1] = "LFG this" elseif c.src == 0 then why[#why + 1] = "near instance" end
+  if c.src == 0 and c.guild and c.guild ~= "" then s = s - 10 end
   local age = (time() - (c.last or time())) / 60
   s = s - math.min(30, age)
   if age > 15 then why[#why + 1] = math.floor(age) .. "m old" end
@@ -300,24 +305,25 @@ function G.Rank()
 end
 
 -- ---------- actions ----------
-function G.WhisperText()
-  local t, g = G.T(), G.DB()
-  local extra = g.extra ~= "" and (" " .. g.extra) or ""
-  local s = ("Hi! LFM %s%s. Reply \"inv\" for an invite"):format(t.name, extra)
-  if t.keyReq and g.keyReq ~= false then s = s .. ". Have the key? Add \"key\"" end
-  return s
-end
+G.DEF_W = 'Hi {name}! LFM {dungeon}{extra}. Reply "inv" for an invite{key}'
+G.DEF_L = 'LFM {dungeon}{extra} - need {need}{keyprio} - /w inv'
 
-function G.LFMText()
+function G.Render(tpl, c)
   local t, g = G.T(), G.DB()
+  local keyOn = t.keyReq and g.keyReq ~= false
   local need = G.Need()
   local parts = {}
-  for _, r in ipairs(ROLES) do if need[r] > 0 then parts[#parts + 1] = need[r] .. " " .. (r == "heal" and "heal" or r) end end
-  local s = "LFM " .. t.name .. (g.extra ~= "" and (" " .. g.extra) or "")
-  if #parts > 0 then s = s .. " - need " .. table.concat(parts, ", ") end
-  if t.keyReq and g.keyReq ~= false and select(3, G.Filled()) == 0 then s = s .. ", key holder priority" end
-  return s .. " - /w inv"
+  for _, r in ipairs(ROLES) do if need[r] > 0 then parts[#parts + 1] = need[r] .. " " .. r end end
+  local v = {
+    name = c and c.name or "there", dungeon = t.name, extra = g.extra ~= "" and (" " .. g.extra) or "",
+    key = keyOn and '. Have the key? Add "key"' or "",
+    keyprio = (keyOn and select(3, G.Filled()) == 0) and ", key holder priority" or "",
+    need = #parts > 0 and table.concat(parts, ", ") or "all set",
+  }
+  return (tpl:gsub("{(%a+)}", function(k) return v[k] or ("{" .. k .. "}") end))
 end
+function G.WhisperText(c) return G.Render(G.DB().wtpl or G.DEF_W, c) end
+function G.LFMText() return G.Render(G.DB().ltpl or G.DEF_L) end
 
 function G.PumpSend()
   if G.sending then return end
@@ -334,7 +340,7 @@ function G.WhisperSelected()
   local sent = 0
   for _, c in ipairs(G.order) do
     if c.sel and room > 0 then
-      G.sendQ[#G.sendQ + 1] = { to = c.full or c.name, msg = G.WhisperText() }
+      G.sendQ[#G.sendQ + 1] = { to = c.full or c.name, msg = G.WhisperText(c) }
       c.state, c.sentT, c.sel = "whispered", time(), nil
       room, sent = room - 1, sent + 1
       G.Log(("whisper %s [%s] score %d"):format(c.name, c.role or "?", c.score or 0))
@@ -352,6 +358,42 @@ function G.PostLFM()
   SendChatMessage(G.LFMText(), "CHANNEL", nil, idx)
   G.lastPost = time()
   G.Log("post " .. G.LFMText())
+end
+
+function G.WhoScan()
+  local t = G.T()
+  if not t.zone then G.Note("No zone known for " .. t.name); return end
+  local lo = t.size > 5 and 60 or 55
+  if C_FriendList and C_FriendList.SetWhoToUi then C_FriendList.SetWhoToUi(true) elseif SetWhoToUI then SetWhoToUI(1) end
+  G.whoT = GetTime()
+  local q = ('z-"%s" %d-60'):format(t.zone, lo)
+  if C_FriendList and C_FriendList.SendWho then C_FriendList.SendWho(q) else SendWho(q) end
+  G.Log("who " .. q)
+end
+
+function G.OnWho()
+  if not G.whoT or GetTime() - G.whoT > 10 then return end
+  G.whoT = nil
+  if FriendsFrame and FriendsFrame:IsShown() and HideUIPanel then HideUIPanel(FriendsFrame) end
+  local n = C_FriendList and C_FriendList.GetNumWhoResults and C_FriendList.GetNumWhoResults() or 0
+  local added = 0
+  for i = 1, n do
+    local w = C_FriendList.GetWhoInfo(i)
+    if w and w.fullName then
+      local name = G.Short(w.fullName)
+      if name ~= UnitName("player") and not G.cands[name] and not G.Members()[name] then
+        local c = G.Touch(name, nil, w.fullName)
+        c.class = c.class or w.filename
+        c.role = c.role or CLASS_ROLE[w.filename or ""]
+        c.src = 0
+        c.msg = ("lvl %d, %s%s"):format(w.level or 0, w.area or "?", (w.fullGuildName and w.fullGuildName ~= "") and (" <" .. w.fullGuildName .. ">") or "")
+        c.guild = w.fullGuildName
+        added = added + 1
+      end
+    end
+  end
+  G.Note(("Who: %d found, %d new"):format(n, added))
+  G.Log(("who result %d new %d"):format(n, added))
 end
 
 function G.Approve(c)
@@ -403,69 +445,84 @@ local function Txt(parent, size, r, g, b)
   return fs
 end
 
+local function Box(parent, w, getter, setter)
+  local eb = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
+  eb:SetSize(w, 20); eb:SetAutoFocus(false)
+  eb:SetScript("OnEnterPressed", function(b) setter(b:GetText()); b:ClearFocus(); G.Dirty() end)
+  eb:SetScript("OnEscapePressed", function(b) b:SetText(getter()); b:ClearFocus() end)
+  eb:SetScript("OnEditFocusLost", function(b) setter(b:GetText()); G.Dirty() end)
+  eb.Reload = function() eb:SetText(getter()) end
+  return eb
+end
+
 function G.Build()
   local f = CreateFrame("Frame", "ForeverPlanGatherFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
   G.f = f
-  f:SetSize(600, 470)
+  f:SetSize(620, 540)
   f:SetPoint("CENTER")
   f:SetFrameStrata("MEDIUM")
   if f.SetBackdrop then
     f:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
                     edgeSize = 12, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
-    f:SetBackdropColor(0.02, 0.04, 0.08, 0.92)
+    f:SetBackdropColor(0.02, 0.04, 0.08, 0.95)
   end
   f:SetMovable(true); f:EnableMouse(true); f:RegisterForDrag("LeftButton")
   f:SetScript("OnDragStart", f.StartMoving)
   f:SetScript("OnDragStop", function(s) s:StopMovingOrSizing(); local p, _, rp, x, y = s:GetPoint(); G.DB().pos = { p, rp, x, y } end)
   local pos = G.DB().pos
   if pos then f:ClearAllPoints(); f:SetPoint(pos[1], UIParent, pos[2], pos[3], pos[4]) end
-
   local close = CreateFrame("Button", nil, f, "UIPanelCloseButton"); close:SetPoint("TOPRIGHT", 2, 2)
 
-  -- header: template, extra text, key requirement
-  G.tmplBtn = Btn(f, 130, 22, "", function(_, mb)
-    local g, i = G.DB(), 1
-    for k, t in ipairs(G.TEMPLATES) do if t.key == g.tmpl then i = k end end
-    i = (mb == "RightButton") and (i - 2) % #G.TEMPLATES + 1 or i % #G.TEMPLATES + 1
-    g.tmpl = G.TEMPLATES[i].key
-    G.Dirty()
-  end)
-  G.tmplBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-  G.tmplBtn:SetPoint("TOPLEFT", 12, -12)
+  -- row 1: instance dropdown, extra text, key
+  G.tmplBtn = Btn(f, 150, 22, "", function() G.menu:SetShown(not G.menu:IsShown()) end)
+  G.tmplBtn:SetPoint("TOPLEFT", 12, -26)
+  local tl = Txt(f, "s", 0.6, 0.6, 0.6); tl:SetPoint("BOTTOMLEFT", G.tmplBtn, "TOPLEFT", 2, 2); tl:SetText("Instance")
+  local m = CreateFrame("Frame", nil, f, BackdropTemplateMixin and "BackdropTemplate" or nil)
+  m:SetFrameStrata("DIALOG")
+  if m.SetBackdrop then
+    m:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+                    edgeSize = 10, insets = { left = 2, right = 2, top = 2, bottom = 2 } })
+    m:SetBackdropColor(0, 0, 0, 0.95)
+  end
+  m:SetSize(170, #G.TEMPLATES * 20 + 10); m:SetPoint("TOPLEFT", G.tmplBtn, "BOTTOMLEFT", 0, -2); m:Hide()
+  for k, t in ipairs(G.TEMPLATES) do
+    local b = CreateFrame("Button", nil, m)
+    b:SetSize(160, 20); b:SetPoint("TOPLEFT", 5, -5 - (k - 1) * 20)
+    b.hl = b:CreateTexture(nil, "HIGHLIGHT"); b.hl:SetAllPoints(); b.hl:SetColorTexture(1, 0.82, 0, 0.2)
+    local fs = Txt(b, "s"); fs:SetPoint("LEFT", 4, 0); fs:SetText(("%s  |cff888888(%d)|r"):format(t.name, t.size))
+    b:SetScript("OnClick", function() G.DB().tmpl = t.key; m:Hide(); G.Dirty() end)
+  end
+  G.menu = m
 
-  local eb = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
-  eb:SetSize(220, 20); eb:SetAutoFocus(false); eb:SetPoint("LEFT", G.tmplBtn, "RIGHT", 14, 0)
-  eb:SetScript("OnEnterPressed", function(s) G.DB().extra = s:GetText(); s:ClearFocus(); G.Dirty() end)
-  eb:SetScript("OnEscapePressed", function(s) s:SetText(G.DB().extra); s:ClearFocus() end)
-  eb:SetScript("OnEditFocusLost", function(s) G.DB().extra = s:GetText(); G.Dirty() end)
-  G.extraBox = eb
-  local ebl = Txt(f, "s", 0.6, 0.6, 0.6); ebl:SetPoint("BOTTOMLEFT", eb, "TOPLEFT", -4, 1); ebl:SetText("Extra (start time, quests)")
-
+  G.extraBox = Box(f, 220, function() return G.DB().extra or "" end, function(v) G.DB().extra = v end)
+  G.extraBox:SetPoint("LEFT", G.tmplBtn, "RIGHT", 14, 0)
+  local ebl = Txt(f, "s", 0.6, 0.6, 0.6); ebl:SetPoint("BOTTOMLEFT", G.extraBox, "TOPLEFT", -4, 2); ebl:SetText("Extra, goes into {extra}: start time, quests")
   G.keyChk = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate")
-  G.keyChk:SetSize(22, 22); G.keyChk:SetPoint("LEFT", eb, "RIGHT", 10, 0)
+  G.keyChk:SetSize(22, 22); G.keyChk:SetPoint("LEFT", G.extraBox, "RIGHT", 8, 0)
   G.keyChk:SetScript("OnClick", function(s) G.DB().keyReq = s:GetChecked() and true or false; G.Dirty() end)
-  G.keyLbl = Txt(f, "s"); G.keyLbl:SetPoint("LEFT", G.keyChk, "RIGHT", 0, 0); G.keyLbl:SetText("Key must-have")
+  G.keyLbl = Txt(f, "s"); G.keyLbl:SetPoint("LEFT", G.keyChk, "RIGHT", 0, 0); G.keyLbl:SetText("Key needed")
   G.selfKeyChk = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate")
-  G.selfKeyChk:SetSize(22, 22); G.selfKeyChk:SetPoint("LEFT", G.keyLbl, "RIGHT", 8, 0)
+  G.selfKeyChk:SetSize(22, 22); G.selfKeyChk:SetPoint("LEFT", G.keyLbl, "RIGHT", 6, 0)
   G.selfKeyChk:SetScript("OnClick", function(s) G.DB().selfKey = s:GetChecked() and true or nil; G.Dirty() end)
   G.selfKeyLbl = Txt(f, "s"); G.selfKeyLbl:SetPoint("LEFT", G.selfKeyChk, "RIGHT", 0, 0); G.selfKeyLbl:SetText("I have it")
 
-  -- role slot buttons: left +1 slot, right -1 slot; "Me" cycles your own role
+  -- row 2: slots (left +1, right -1), my role, waiting
   G.roleBtns = {}
   local prev
-  for i, r in ipairs(ROLES) do
+  for _, r in ipairs(ROLES) do
     local b = Btn(f, 100, 20, "", function(_, mb)
       local g, t = G.DB(), G.T()
       g.slots[t.key] = g.slots[t.key] or {}
-      local cur = G.Slots()[r]
-      g.slots[t.key][r] = math.max(0, cur + (mb == "RightButton" and -1 or 1))
+      g.slots[t.key][r] = math.max(0, G.Slots()[r] + (mb == "RightButton" and -1 or 1))
       G.Dirty()
     end)
     b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-    if prev then b:SetPoint("LEFT", prev, "RIGHT", 6, 0) else b:SetPoint("TOPLEFT", 12, -44) end
+    b:SetScript("OnEnter", function(s) GameTooltip:SetOwner(s, "ANCHOR_BOTTOM"); GameTooltip:AddLine("Filled / slots"); GameTooltip:AddLine("Click: one more slot. Right-click: one fewer.", 0.9, 0.9, 0.9); GameTooltip:Show() end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    if prev then b:SetPoint("LEFT", prev, "RIGHT", 6, 0) else b:SetPoint("TOPLEFT", 12, -56) end
     G.roleBtns[r], prev = b, b
   end
-  G.meBtn = Btn(f, 90, 20, "", function()
+  G.meBtn = Btn(f, 100, 20, "", function()
     local g, i = G.DB(), 1
     for k, r in ipairs(ROLES) do if r == g.selfRole then i = k end end
     g.selfRole = ROLES[i % 3 + 1]; G.Dirty()
@@ -473,34 +530,53 @@ function G.Build()
   G.meBtn:SetPoint("LEFT", prev, "RIGHT", 12, 0)
   G.status = Txt(f, "s", 0.8, 0.8, 0.8); G.status:SetPoint("LEFT", G.meBtn, "RIGHT", 10, 0); G.status:SetWidth(170)
 
+  -- row 3: where people come from
+  G.srcT = Txt(f, "s", 0.8, 0.8, 0.8); G.srcT:SetPoint("TOPLEFT", 12, -86); G.srcT:SetWidth(380); G.srcT:SetWordWrap(false)
+  G.joinBtn = Btn(f, 100, 20, "Join LFG chat", function()
+    if JoinChannelByName then JoinChannelByName("LookingForGroup") elseif JoinPermanentChannel then JoinPermanentChannel("LookingForGroup") end
+    C_Timer.After(1, G.Dirty)
+  end)
+  G.joinBtn:SetPoint("TOPLEFT", 400, -82)
+  G.whoBtn = Btn(f, 100, 20, "Who nearby", G.WhoScan); G.whoBtn:SetPoint("LEFT", G.joinBtn, "RIGHT", 4, 0)
+  G.whoBtn:SetScript("OnEnter", function(s)
+    local t = G.T()
+    GameTooltip:SetOwner(s, "ANCHOR_BOTTOM"); GameTooltip:AddLine("Who nearby")
+    GameTooltip:AddLine(("Lists level %d-60 players in %s, the zone of %s. They didn't ask for a group, so they rank below LFG posts."):format(t.size > 5 and 60 or 55, t.zone or "?", t.name), 0.9, 0.9, 0.9, true)
+    GameTooltip:Show()
+  end)
+  G.whoBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
   -- decisions
-  local dh = Txt(f, "s", 1, 0.82, 0); dh:SetPoint("TOPLEFT", 12, -74); dh:SetText("Needs your decision")
+  local dh = Txt(f, "s", 1, 0.82, 0); dh:SetPoint("TOPLEFT", 12, -112); dh:SetText("Replied: needs your decision")
+  G.decEmpty = Txt(f, "s", 0.55, 0.55, 0.55); G.decEmpty:SetPoint("TOPLEFT", 12, -130)
+  G.decEmpty:SetText("Replies to your whispers and to your LFM post appear here.")
   for i = 1, 4 do
-    local row = CreateFrame("Frame", nil, f); row:SetSize(576, 22); row:SetPoint("TOPLEFT", 12, -70 - i * 22)
-    row.t = Txt(row, "s"); row.t:SetPoint("LEFT", 0, 0); row.t:SetWidth(390); row.t:SetWordWrap(false)
+    local row = CreateFrame("Frame", nil, f); row:SetSize(596, 22); row:SetPoint("TOPLEFT", 12, -106 - i * 22)
+    row.t = Txt(row, "s"); row.t:SetPoint("LEFT", 0, 0); row.t:SetWidth(410); row.t:SetWordWrap(false)
     row.ok = Btn(row, 120, 20, "Approve and invite", function() if row.c then G.Approve(row.c) end end)
-    row.ok:SetPoint("LEFT", 394, 0)
+    row.ok:SetPoint("LEFT", 414, 0)
     row.no = Btn(row, 60, 20, "Reject", function() if row.c then G.Reject(row.c) end end)
     row.no:SetPoint("LEFT", row.ok, "RIGHT", 2, 0)
     G.decRows[i] = row
   end
 
   -- ranked list
-  local lh = Txt(f, "s", 1, 0.82, 0); lh:SetPoint("TOPLEFT", 12, -186); lh:SetText("Ranked candidates   (click a role to change it)")
+  local lh = Txt(f, "s", 1, 0.82, 0); lh:SetPoint("TOPLEFT", 12, -204); lh:SetText("Candidates, best first   (tick to whisper; click a role to correct it)")
+  G.listEmpty = Txt(f, "s", 0.55, 0.55, 0.55); G.listEmpty:SetPoint("TOPLEFT", 12, -226); G.listEmpty:SetWidth(590); G.listEmpty:SetJustifyV("TOP")
   for i = 1, 11 do
-    local row = CreateFrame("Frame", nil, f); row:SetSize(576, 20); row:SetPoint("TOPLEFT", 12, -186 - i * 20)
+    local row = CreateFrame("Frame", nil, f); row:SetSize(596, 20); row:SetPoint("TOPLEFT", 12, -204 - i * 20)
     row.chk = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate"); row.chk:SetSize(20, 20); row.chk:SetPoint("LEFT", 0, 0)
     row.chk:SetScript("OnClick", function(s) if row.c then row.c.sel = s:GetChecked() or nil; G.Dirty() end end)
     row.name = Txt(row, "s"); row.name:SetPoint("LEFT", 22, 0); row.name:SetWidth(100); row.name:SetWordWrap(false)
-    row.role = CreateFrame("Button", nil, row); row.role:SetSize(70, 18); row.role:SetPoint("LEFT", 124, 0)
+    row.role = CreateFrame("Button", nil, row); row.role:SetSize(90, 18); row.role:SetPoint("LEFT", 124, 0)
     row.roleT = Txt(row.role, "s"); row.roleT:SetAllPoints()
     row.role:SetScript("OnClick", function()
       local c = row.c; if not c then return end
       local i2 = 1; for k, r in ipairs(ROLES) do if r == c.role then i2 = k end end
       c.role = ROLES[i2 % 3 + 1]; G.Dirty()
     end)
-    row.msg = Txt(row, "s", 0.75, 0.75, 0.75); row.msg:SetPoint("LEFT", 198, 0); row.msg:SetWidth(230); row.msg:SetWordWrap(false)
-    row.why = Txt(row, "s", 0.55, 0.85, 0.55); row.why:SetPoint("LEFT", 432, 0); row.why:SetWidth(144); row.why:SetWordWrap(false)
+    row.msg = Txt(row, "s", 0.75, 0.75, 0.75); row.msg:SetPoint("LEFT", 218, 0); row.msg:SetWidth(230); row.msg:SetWordWrap(false)
+    row.why = Txt(row, "s", 0.55, 0.85, 0.55); row.why:SetPoint("LEFT", 452, 0); row.why:SetWidth(144); row.why:SetWordWrap(false)
     row:EnableMouse(true)
     row:SetScript("OnEnter", function(s)
       if not s.c then return end
@@ -509,14 +585,25 @@ function G.Build()
       if s.c.msg then GameTooltip:AddLine(s.c.msg, 0.8, 0.8, 0.8, true) end
       if s.c.reply then GameTooltip:AddLine("Replied: " .. s.c.reply, 0.6, 1, 0.6, true) end
       GameTooltip:AddLine("Score " .. math.floor(s.c.score or 0) .. ": " .. (s.c.why or ""), 0.6, 0.6, 0.6, true)
+      GameTooltip:AddLine("Will be sent: " .. G.WhisperText(s.c), 0.6, 0.8, 1, true)
       GameTooltip:Show()
     end)
     row:SetScript("OnLeave", function() GameTooltip:Hide() end)
     G.rows[i] = row
   end
 
-  -- footer
-  G.preview = Txt(f, "s", 0.7, 0.7, 0.7); G.preview:SetPoint("BOTTOMLEFT", 12, 40); G.preview:SetWidth(576); G.preview:SetWordWrap(false)
+  -- messages (editable): {name} {dungeon} {extra} {key} {need} {keyprio}
+  local wl = Txt(f, "s", 0.6, 0.6, 0.6); wl:SetPoint("BOTTOMLEFT", 12, 98); wl:SetText("Whisper")
+  G.wBox = Box(f, 480, function() return G.DB().wtpl or G.DEF_W end, function(v) G.DB().wtpl = (v ~= "" and v ~= G.DEF_W) and v or nil end)
+  G.wBox:SetPoint("BOTTOMLEFT", 70, 94)
+  G.wReset = Btn(f, 50, 18, "Reset", function() G.DB().wtpl = nil; G.wBox.Reload(); G.Dirty() end); G.wReset:SetPoint("LEFT", G.wBox, "RIGHT", 4, 0)
+  local ll = Txt(f, "s", 0.6, 0.6, 0.6); ll:SetPoint("BOTTOMLEFT", 12, 72); ll:SetText("LFM post")
+  G.lBox = Box(f, 480, function() return G.DB().ltpl or G.DEF_L end, function(v) G.DB().ltpl = (v ~= "" and v ~= G.DEF_L) and v or nil end)
+  G.lBox:SetPoint("BOTTOMLEFT", 70, 68)
+  G.lReset = Btn(f, 50, 18, "Reset", function() G.DB().ltpl = nil; G.lBox.Reload(); G.Dirty() end); G.lReset:SetPoint("LEFT", G.lBox, "RIGHT", 4, 0)
+  G.preview = Txt(f, "s", 0.55, 0.75, 1); G.preview:SetPoint("BOTTOMLEFT", 12, 42); G.preview:SetWidth(596); G.preview:SetWordWrap(false)
+
+  -- actions
   G.wsBtn = Btn(f, 170, 22, "", G.WhisperSelected); G.wsBtn:SetPoint("BOTTOMLEFT", 12, 12)
   G.topBtn = Btn(f, 110, 22, "Select top 3", function()
     local n = 0
@@ -530,10 +617,13 @@ function G.Build()
     G.Dirty()
   end)
   G.clrBtn:SetPoint("LEFT", G.postBtn, "RIGHT", 6, 0)
-  G.noteFs = Txt(f, "s", 1, 0.5, 0.3); G.noteFs:SetPoint("LEFT", G.clrBtn, "RIGHT", 8, 0); G.noteFs:SetWidth(100)
+  G.noteFs = Txt(f, "s", 1, 0.5, 0.3); G.noteFs:SetPoint("LEFT", G.clrBtn, "RIGHT", 8, 0); G.noteFs:SetWidth(120)
 
-  f:SetScript("OnShow", function() G.extraBox:SetText(G.DB().extra or ""); G.Fill(); if ns and ns.LauncherUpdate then ns.LauncherUpdate() end end)
-  f:SetScript("OnHide", function() if ns and ns.LauncherUpdate then ns.LauncherUpdate() end end)
+  f:SetScript("OnShow", function()
+    G.extraBox.Reload(); G.wBox.Reload(); G.lBox.Reload(); G.Fill()
+    if ns and ns.LauncherUpdate then ns.LauncherUpdate() end
+  end)
+  f:SetScript("OnHide", function() G.menu:Hide(); if ns and ns.LauncherUpdate then ns.LauncherUpdate() end end)
   f:Hide()
 end
 
@@ -543,7 +633,7 @@ function G.Fill()
   local slots = G.Slots()
   local f, unknown, keys = G.Filled()
   local p, waiting = G.Pending()
-  G.tmplBtn:SetText(t.name .. " (" .. t.size .. ")")
+  G.tmplBtn:SetText(t.name .. " (" .. t.size .. ")  v")
   local keyOn = t.keyReq and g.keyReq ~= false
   G.keyChk:SetChecked(keyOn); G.selfKeyChk:SetChecked(g.selfKey and true or false)
   for _, w in ipairs({ G.keyChk, G.keyLbl, G.selfKeyChk, G.selfKeyLbl }) do w:SetShown(t.keyReq and true or false) end
@@ -556,13 +646,22 @@ function G.Fill()
   local st = {}
   if keyOn then st[#st + 1] = keys > 0 and "|cff66ff66key ok|r" or "|cffffcc00no key yet|r" end
   st[#st + 1] = ("waiting %d/%d"):format(waiting, MAX_WAIT)
-  if unknown > 0 then st[#st + 1] = unknown .. " member role?" end
+  if unknown > 0 then st[#st + 1] = unknown .. " role guessed" end
   G.status:SetText(table.concat(st, " · "))
 
-  -- decisions: replies first, oldest first
+  local joined = (GetChannelName("LookingForGroup") or 0) > 0
+  G.joinBtn:SetShown(not joined)
+  if joined then
+    G.srcT:SetText(("|cff66ff66Listening to LFG chat|r: %d posts, %d LFG, %d for %s"):format(G.seen.posts, G.seen.lfg, G.seen.match, t.name))
+  else
+    G.srcT:SetText("|cffff6666Not in the LookingForGroup channel|r: no one can show up from chat")
+  end
+  G.whoBtn:SetShown(t.zone and true or false)
+
   local dec = {}
   for _, c in pairs(G.cands) do if c.state == "decision" then dec[#dec + 1] = c end end
   table.sort(dec, function(a, b) return (a.replyT or 0) < (b.replyT or 0) end)
+  G.decEmpty:SetShown(#dec == 0)
   for i, row in ipairs(G.decRows) do
     local c = dec[i]
     row.c = c
@@ -578,6 +677,14 @@ function G.Fill()
   local list = G.Rank()
   local nsel = 0
   for _, c in ipairs(list) do if c.sel then nsel = nsel + 1 end end
+  G.listEmpty:SetShown(#list == 0)
+  if #list == 0 then
+    G.listEmpty:SetText(("No one yet. People are added when they:\n" ..
+      "  1. post \"LFG %s\" (or LFG any dungeon) in the LookingForGroup channel,\n" ..
+      "  2. whisper you, for example in reply to your LFM post (Post LFM below),\n" ..
+      "  3. show up in \"Who nearby\" (players in %s).\n" ..
+      "Leave the panel open or closed: it keeps listening while you play."):format(t.name, t.zone or "the instance zone"))
+  end
   for i, row in ipairs(G.rows) do
     local c = list[i]
     row.c = c
@@ -592,7 +699,8 @@ function G.Fill()
     else row:Hide() end
   end
   G.wsBtn:SetText(("Whisper selected (%d)"):format(nsel))
-  G.preview:SetText("Whisper: " .. G.WhisperText() .. "    |    LFM: " .. G.LFMText())
+  local first = list[1]
+  G.preview:SetText("Preview: " .. G.WhisperText(first) .. "    |    " .. G.LFMText())
   G.noteFs:SetText((G.note and time() - (G.noteT or 0) < 8) and G.note or "")
 end
 
@@ -603,7 +711,7 @@ end
 
 -- ---------- events ----------
 local ev = CreateFrame("Frame")
-for _, e in ipairs({ "ADDON_LOADED", "PLAYER_LOGOUT", "CHAT_MSG_CHANNEL", "CHAT_MSG_WHISPER", "CHAT_MSG_SYSTEM", "GROUP_ROSTER_UPDATE" }) do ev:RegisterEvent(e) end
+for _, e in ipairs({ "ADDON_LOADED", "PLAYER_LOGOUT", "CHAT_MSG_CHANNEL", "CHAT_MSG_WHISPER", "CHAT_MSG_SYSTEM", "GROUP_ROSTER_UPDATE", "WHO_LIST_UPDATE" }) do ev:RegisterEvent(e) end
 ev:SetScript("OnEvent", function(_, e, ...)
   if e == "ADDON_LOADED" then
     if ... == "ForeverPlan" then G.DB(); C_Timer.NewTicker(5, function() pcall(G.Tick) end) end
@@ -620,6 +728,7 @@ ev:SetScript("OnEvent", function(_, e, ...)
     if e == "CHAT_MSG_CHANNEL" then local text, sender = ...; G.OnChannel(text, sender, select(12, ...))
     elseif e == "CHAT_MSG_WHISPER" then local text, sender = ...; G.OnWhisper(text, sender, select(12, ...))
     elseif e == "CHAT_MSG_SYSTEM" then G.OnSystem((...))
+    elseif e == "WHO_LIST_UPDATE" then G.OnWho(); G.Dirty()
     elseif e == "GROUP_ROSTER_UPDATE" then
       for name in pairs(G.Members()) do local c = G.cands[name]; if c and c.state ~= "joined" then c.state = "joined"; if c.role then G.roleOf[name] = c.role end end end
       G.Dirty()

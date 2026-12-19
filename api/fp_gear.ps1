@@ -347,7 +347,9 @@ function Update-ItemLevels($cache) {
   foreach ($id in $retry) {
     $r = Invoke-Profile ("/data/wow/item/$id") -Ns $script:StaticNs
     $codes["$($r.status)"] = 1 + [int]$codes["$($r.status)"]
-    if ($r.status -eq 200) { try { $d = $r.text | ConvertFrom-Json; if ($d.level) { $lv[$id] = [int]$d.level; $got++ } else { $bad++ } } catch { $bad++ } } else { $bad++ }
+    if ($r.status -eq 200) { try { $d = $r.text | ConvertFrom-Json; if ($d.level) { $lv[$id] = [int]$d.level; $got++ } else { $bad++ } } catch { $bad++ } }
+    elseif ($r.status -eq 404) { $lv[$id] = 0; $bad++ }          # not in Forever's item data: 0 = unknown, don't ask again
+    else { $bad++ }
     Start-Sleep -Milliseconds 60
   }
   Write-Json ([pscustomobject]$lv) $ItemFile

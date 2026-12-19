@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.60.2"
+local VERSION = "0.60.3"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6754,8 +6754,14 @@ do
         elseif not e.target then e.target = r.unit end
       end
     end
+    -- 0.60.3: bait is a unit or two far below the market. When more than TR.BAIT_MAX units sit below the band the
+    -- market itself moved down (19 Dec: Wisdom 25.26 -> 20.54), so match the cheapest other listing again.
+    if e.bait and e.baitQ > TR.BAIT_MAX then
+      e.moved, e.bait, e.baitQ, e.baitWho, e.target = e.bait, nil, 0, nil, e.other
+    end
     return e
   end
+  TR.BAIT_MAX = 3
   -- the action for one product: { label, text, run, prio (0 = nothing to post), id, short }
   function TR.DecideFor(id)
     local c = TR.Cfg()
@@ -6791,6 +6797,9 @@ do
     L[#L + 1] = status
     if e.bait then
       L[#L + 1] = ("|cffff9933Bait? %d unit(s) from %s%s, more than %g%% below your %s: not matching.|r"):format(e.baitQ, money(e.bait), e.baitWho and (" by " .. e.baitWho) or "", c.drop, money(e.ref))
+    end
+    if e.moved then
+      L[#L + 1] = ("|cffffaa00Market moved down|r: more than %d units below %g%% under your %s, so not treated as bait."):format(TR.BAIT_MAX, c.drop, money(e.ref))
     end
     local text = table.concat(L, "\n")
     local function hold(label, extra) return { label = label, text = text .. (extra or ""), run = function() DoSearch(id) end, prio = 0, id = id, short = short } end
@@ -7022,10 +7031,11 @@ do
     local c = TR.Cfg()
     local p
     if e.target and (not e.myBest or e.target < e.myBest) then p = e.target
+    elseif e.bait then return nil, "only bait below"
     elseif e.myBest then p = e.myBest
     else p = e.ref end
     if not p then return nil, "no price yet" end
-    if e.band and p < e.band then return nil, "bait band" end
+    if e.band and p < e.band and not e.moved then return nil, "bait band" end
     local fl = TR.Floor(id or c.id)
     if fl and p < fl then return nil, "below floor" end
     return math.floor(p)
@@ -7076,7 +7086,14 @@ do
     if ns.pendingBuy then return "waiting for a purchase" end
     if ns.pc then return "price check running" end
     if ns.scanning then return "full scan running" end
-    if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then return "AH throttle" end
+    if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
+      -- 0.60.3: the flag can stick (19 Dec: paused for minutes, state never refreshed). After 8 s go on anyway.
+      TR.thrSince = TR.thrSince or GetTime()
+      if GetTime() - TR.thrSince < 8 then return "AH throttle" end
+      if not TR.thrLogged then TR.thrLogged = true; Log("trade: AH throttle flag stuck > 8 s, searching anyway") end
+      return nil
+    end
+    TR.thrSince, TR.thrLogged = nil, nil
   end
   C_Timer.NewTicker(0.25, function()
     if not (DB and ns.ahOpen and w.f:IsShown()) or ns.ahNeutral then return end

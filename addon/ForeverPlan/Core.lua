@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.61.1"
+local VERSION = "0.61.2"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8323,6 +8323,7 @@ do
   -- cheapest listing). Stops when the budget is spent or no kind makes a profit on its next flask.
   BB.MIX = { 13511, 13512, 13510 }   -- Distilled Wisdom, Supreme Power, Titans
   BB.MIX_STEP = 0          -- 0.61.1: no price drop per flask by default (/fp mix <gold> <step%> to add one)
+  BB.MIX_GAP = 10           -- most made minus fewest made, among kinds still worth making
   BB.MIX_DEP = 250                   -- 1-hour flask deposit (refunded on sale, lost when it doesn't sell)
   function BB.MixIds()
     local makers, ids, seen = BB.Makers(), {}, {}
@@ -8397,10 +8398,13 @@ do
         prods[#prods + 1] = pr
       end
     end
+    -- 0.61.2: balance rule: the most made of one kind may be at most BB.MIX_GAP above the fewest made (every kind you
+    -- know that has a price). So when one kind stops paying, the others stop at most GAP flasks above it.
+    local gap = BB.MIX_GAP
     local spent, guard = 0, 0
     while guard < 500 do
       guard = guard + 1
-      local best
+      local cands, minN = {}, nil
       for _, pr in ipairs(prods) do
         if pr.sell then
           local cash, full = 0, 0
@@ -8413,13 +8417,22 @@ do
             local per = pr.mk.per
             local price = pr.sell * math.max(0.5, 1 - step * (pr.stock + pr.n))
             local profit = (price * CUT - BB.MIX_DEP) * per - full
-            if profit > 0 and (not best or profit / per > best.profit / best.pr.mk.per) then
-              best = { pr = pr, cash = cash, full = full, profit = profit, price = price }
-            end
-          end
+            if profit > 0 then cands[#cands + 1] = { pr = pr, cash = cash, full = full, profit = profit, price = price }
+            else pr.stop = "loss" end
+          elseif cash then pr.stop = "budget" end
+          if not minN or pr.n < minN then minN = pr.n end
         end
       end
-      if not best then break end
+      local best
+      for _, c in ipairs(cands) do
+        local per = c.pr.mk.per
+        if c.pr.n + per - minN <= gap and (not best or c.profit / per > best.profit / best.pr.mk.per) then best = c end
+      end
+      if not best then
+        for _, c in ipairs(cands) do c.pr.stop = "gap" end
+        break
+      end
+      best.pr.stop = nil
       local pr = best.pr
       for i = 1, #pr.mk.reag, 2 do Take(pools[pr.mk.reag[i]], pr.mk.reag[i + 1], true) end
       pr.casts, pr.n = pr.casts + 1, pr.n + pr.mk.per
@@ -8437,12 +8450,24 @@ do
     local G = function(c) return money(math.floor(c)) end
     local parts = {}
     for _, pr in ipairs(m.prods) do
-      if pr.n > 0 then parts[#parts + 1] = ("%d %s (%s each)"):format(pr.n, ItemName(pr.id):gsub("^Flask of ", ""), G(pr.cost / pr.n)) end
+      local nm = ItemName(pr.id):gsub("^Flask of ", "")
+      if pr.n > 0 then parts[#parts + 1] = ("%d %s (%s each)"):format(pr.n, nm, G(pr.cost / pr.n))
+      else parts[#parts + 1] = ("|cff8888880 %s (%s)|r"):format(nm, pr.sell and "not profitable now" or "no price") end
     end
     local l1 = ("|cffffd100Mix|r for %s: %s"):format(G(m.budget), #parts > 0 and table.concat(parts, ", ") or "|cffff5555nothing profitable|r")
     local l2 = ("|cffffd100Cash|r %s   |cffffd100Expected profit|r %s%s|r after the 5%% cut, at today's cheapest listing%s"):format(
       G(m.spent), m.profit >= 0 and "|cff33ff33+" or "|cffff5555-", G(math.abs(m.profit)),
       m.step > 0 and ("   |cff888888(sell price -%.1f%% per flask of a kind you hold or plan)|r"):format(m.step * 100) or "")
+    if m.budget - m.spent > 20000 then
+      local why = {}
+      for _, pr in ipairs(m.prods) do
+        local nm = ItemName(pr.id):gsub("^Flask of ", "")
+        if pr.stop == "loss" then why[#why + 1] = nm .. ": next one would lose money"
+        elseif pr.stop == "gap" then why[#why + 1] = nm .. (": held by the %d-flask rule"):format(BB.MIX_GAP)
+        elseif pr.stop == "budget" then why[#why + 1] = nm .. ": next one doesn't fit the budget" end
+      end
+      if #why > 0 then l2 = l2 .. "\n|cffffd100Stopped|r " .. G(m.budget - m.spent) .. " short: " .. table.concat(why, "; ") end
+    end
     return l1 .. "\n" .. l2
   end
   -- rows for the Builder list: the flasks, then each herb with what to buy
@@ -8725,7 +8750,7 @@ do
   mp:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
     GameTooltip:AddLine("Flask mix", 1, 0.82, 0)
-    GameTooltip:AddLine("How many Wisdom, Supreme Power and Titans to make with this much gold. One flask at a time goes to the kind with the most profit on that next flask: herb costs walk the live listings (shared herbs get dearer for all); each flask sells at today's cheapest listing. It stops when the budget is spent or the next flask of every kind would lose money.", 1, 1, 1, true)
+    GameTooltip:AddLine("How many Wisdom, Supreme Power and Titans to make with this much gold. One flask at a time goes to the kind with the most profit on that next flask: herb costs walk the live listings (shared herbs get dearer for all); each flask sells at today's cheapest listing. It stops when the budget is spent or the next flask of every kind would lose money. The most made of one kind is at most 10 above the fewest (kinds that stop paying drop out of that rule).", 1, 1, 1, true)
     GameTooltip:Show()
   end)
   mp:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -8738,14 +8763,14 @@ do
     h:SetPoint("TOPLEFT", 6 + c.x, -48); h:SetWidth(c.w); h:SetJustifyH(c.j or "LEFT"); h:SetText(c.h)
   end
   local sf = CreateFrame("ScrollFrame", "ForeverPlanBuildScroll", f, "UIPanelScrollFrameTemplate")
-  sf:SetPoint("TOPLEFT", 6, -60); sf:SetPoint("BOTTOMRIGHT", -28, 108)
+  sf:SetPoint("TOPLEFT", 6, -60); sf:SetPoint("BOTTOMRIGHT", -28, 116)
   local content = CreateFrame("Frame", nil, sf); content:SetSize(640, 10); sf:SetScrollChild(content)
   w.sf, w.content, w.rows = sf, content, {}
   local sum = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  sum:SetPoint("BOTTOMLEFT", 8, 74); sum:SetPoint("RIGHT", -8, 0); sum:SetHeight(28); sum:SetJustifyH("LEFT"); sum:SetJustifyV("TOP")
+  sum:SetPoint("BOTTOMLEFT", 8, 72); sum:SetPoint("RIGHT", -8, 0); sum:SetHeight(38); sum:SetJustifyH("LEFT"); sum:SetJustifyV("TOP")
   w.sum = sum
   local sep = f:CreateTexture(nil, "ARTWORK"); sep:SetColorTexture(1, 0.82, 0, 0.25); sep:SetHeight(1)
-  sep:SetPoint("BOTTOMLEFT", 8, 104); sep:SetPoint("RIGHT", -8, 0)
+  sep:SetPoint("BOTTOMLEFT", 8, 112); sep:SetPoint("RIGHT", -8, 0)
   w.body:ClearAllPoints(); w.body:SetPoint("BOTTOMLEFT", 8, 34); w.body:SetPoint("RIGHT", -8, 0); w.body:SetHeight(38)
   w.doBtn:SetSize(330, 22)
   -- Skip = skip this step (also in the buy and craft phases); Reset = drop the batch, back to pricing

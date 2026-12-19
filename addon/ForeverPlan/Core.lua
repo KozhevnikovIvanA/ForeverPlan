@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.61.0"
+local VERSION = "0.61.1"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8322,7 +8322,7 @@ do
   -- (more of one kind moves its market and sells slower). Herbs in your bags are used first (no cash, valued at the
   -- cheapest listing). Stops when the budget is spent or no kind makes a profit on its next flask.
   BB.MIX = { 13511, 13512, 13510 }   -- Distilled Wisdom, Supreme Power, Titans
-  BB.MIX_STEP = 0.005
+  BB.MIX_STEP = 0          -- 0.61.1: no price drop per flask by default (/fp mix <gold> <step%> to add one)
   BB.MIX_DEP = 250                   -- 1-hour flask deposit (refunded on sale, lost when it doesn't sell)
   function BB.MixIds()
     local makers, ids, seen = BB.Makers(), {}, {}
@@ -8440,8 +8440,9 @@ do
       if pr.n > 0 then parts[#parts + 1] = ("%d %s (%s each)"):format(pr.n, ItemName(pr.id):gsub("^Flask of ", ""), G(pr.cost / pr.n)) end
     end
     local l1 = ("|cffffd100Mix|r for %s: %s"):format(G(m.budget), #parts > 0 and table.concat(parts, ", ") or "|cffff5555nothing profitable|r")
-    local l2 = ("|cffffd100Cash|r %s   |cffffd100Expected profit|r %s%s|r after the 5%% cut   |cff888888(sell price -%.1f%% per flask of a kind you hold or plan)|r"):format(
-      G(m.spent), m.profit >= 0 and "|cff33ff33+" or "|cffff5555-", G(math.abs(m.profit)), m.step * 100)
+    local l2 = ("|cffffd100Cash|r %s   |cffffd100Expected profit|r %s%s|r after the 5%% cut, at today's cheapest listing%s"):format(
+      G(m.spent), m.profit >= 0 and "|cff33ff33+" or "|cffff5555-", G(math.abs(m.profit)),
+      m.step > 0 and ("   |cff888888(sell price -%.1f%% per flask of a kind you hold or plan)|r"):format(m.step * 100) or "")
     return l1 .. "\n" .. l2
   end
   -- rows for the Builder list: the flasks, then each herb with what to buy
@@ -8724,7 +8725,7 @@ do
   mp:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
     GameTooltip:AddLine("Flask mix", 1, 0.82, 0)
-    GameTooltip:AddLine("How many Wisdom, Supreme Power and Titans to make with this much gold. One flask at a time goes to the kind with the most profit on that next flask: herb costs walk the live listings (shared herbs get dearer for all), and each kind's sell price drops a little per flask of it you hold, list or plan.", 1, 1, 1, true)
+    GameTooltip:AddLine("How many Wisdom, Supreme Power and Titans to make with this much gold. One flask at a time goes to the kind with the most profit on that next flask: herb costs walk the live listings (shared herbs get dearer for all); each flask sells at today's cheapest listing. It stops when the budget is spent or the next flask of every kind would lose money.", 1, 1, 1, true)
     GameTooltip:Show()
   end)
   mp:SetScript("OnLeave", function() GameTooltip:Hide() end)

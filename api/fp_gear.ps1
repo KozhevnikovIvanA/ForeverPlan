@@ -6,7 +6,8 @@
 #   fp_gear.ps1                  watch: check the SavedVariables every 3 s for ~285 s, then exit (Task Scheduler restarts it)
 #   fp_gear.ps1 -Once            one pass and exit
 #   fp_gear.ps1 -Test Evan-Tanner   look one character up, save the raw answer to gear_raw\, print what was parsed
-# Extra names can also be put in gear_names.txt next to this script (one "Name Surname" per line); the watcher looks
+# Extra names can also be put in gear_names.txt next to this script (one "Name Surname" per line; "!Name Surname" =
+# look up again now and save the raw answer in gear_raw\ for per-item stats); the watcher looks
 # them up within a few seconds of the file changing. Item levels of every item seen are looked up once in the static
 # item API and kept in item_levels.json (id -> item level).
 # Uses the same client key and token cache as fp_poll.ps1. The secret is never printed or logged.
@@ -33,6 +34,7 @@ $RawDir = Join-Path $Here "gear_raw"
 $NamesFile = Join-Path $Here "gear_names.txt"
 $ItemFile = Join-Path $Here "item_levels.json"
 $script:StaticNs = "static-forever-$Region"
+$script:RawFor = @{}
 $TokenFile = Join-Path $Here "token.json"
 $OkTtl = 24 * 3600         # refresh found characters after 24 h (gear changes slowly; ilvl is read live in game)
 $Parallel = 8              # lookups in flight at once (Blizzard allows 100/s)
@@ -273,6 +275,7 @@ function Parse-Result([string]$name, [int]$status, [string]$text, [switch]$SaveR
   $e = [ordered]@{ t = (Now); asked = (Now); v = $ParseVer }
   $r = @{ status = $status; text = $text }
   $e.st = $r.status
+  if ($script:RawFor[$name]) { $SaveRaw = $true }
   if ($SaveRaw -or ($r.status -eq 200 -and -not (Test-Path (Join-Path $RawDir "_sample.json")))) {
     if (-not (Test-Path $RawDir)) { New-Item -ItemType Directory -Path $RawDir | Out-Null }
     $fn = if ($SaveRaw) { "$([uri]::UnescapeDataString($slug)).json" } else { "_sample.json" }
@@ -391,10 +394,15 @@ function Run-Pass($names) {
   $now = Now
   $fetched = 0; $found = 0; $missing = 0
   $want = @()
-  foreach ($n in $names) {
+  foreach ($n0 in $names) {
+    # "!Name Surname" in gear_names.txt: look up again now (cache older than 10 min) and keep the raw answer in gear_raw
+    $force = $n0.StartsWith("!")
+    $n = $n0.TrimStart("!").Trim()
+    if ($force) { $script:RawFor[$n] = $true }
     $e = $cache[$n]
     if ($e) { $e | Add-Member -NotePropertyName asked -NotePropertyValue $now -Force }
     $ttl = if ($e -and $e.st -eq 200) { $OkTtl } else { $ErrTtl }
+    if ($force) { $ttl = 600 }
     if ($e -and ($now - [long]$e.t) -lt $ttl -and [int]$e.v -eq $ParseVer) { continue }
     if ($want.Count -ge $MaxPerPass) { break }
     $want += $n

@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.60.3"
+local VERSION = "0.61.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8142,7 +8142,7 @@ do
     BB.cur, BB.curKey, BB.curT = res, key, GetTime()
     return res
   end
-  function BB.Reset() local s = S(); s.phase, s.steps, s.i, s.st = "price", nil, nil, nil; BB.cur = nil; ns.Refresh() end
+  function BB.Reset() local s = S(); s.phase, s.steps, s.i, s.st, s.mix = "price", nil, nil, nil, nil; BB.cur = nil; ns.Refresh() end
 
   -- steps for one phase
   function BB.BuySteps(p)
@@ -8202,6 +8202,12 @@ do
   -- the always-visible money line: total cost of the batch vs what it sells for
   function BB.SummaryText()
     local s = DB and DB.bb or {}
+    if s.mix then
+      local t = BB.MixSummary(s.mix)
+      local paid = BB.Paid()
+      if (s.phase == "buy" or s.phase == "craft") and paid > 0 then t = t .. ("   |cffffd100Paid so far|r %s"):format(money(math.floor(paid))) end
+      return t
+    end
     local cur = BB.Current()
     local p = cur.p
     local inBatch = s.phase == "buy" or s.phase == "craft"
@@ -8262,13 +8268,24 @@ do
         local cs = s.craftSteps
         if not cs then local cur = BB.Current(); if not cur.p then return { label = "-", text = cur.err } end; cs = BB.CraftSteps(cur.p) end
         local cur2 = BB.Current()
+        if s.mix then return { label = "3. Start craft phase", text = "Buy phase done. Next: collect mail, then craft the flasks.", run = function() BB.Start("craft", cs) end } end
         if cur2.warn then return { label = "New batch", text = "Buy phase done. " .. cur2.warn, run = function() BB.Reset() end } end
         return { label = "3. Start craft phase", text = "Buy phase done. Next: collect mail, craft the chain, then the item, then post (Skip the post step to keep them).",
                  run = function() BB.Start("craft", cs) end }
       end
+      if s.mix then return { label = "New batch", text = "Done: the mix is crafted. Sell it with the Trader.", run = function() BB.Reset() end } end
       return { label = "New batch", text = ("Done: %d %s made and posted."):format(BB.Qty(), BB.Name()), run = function() BB.Reset() end }
     end
     -- price phase
+    if s.mix then
+      local m = s.mix
+      local any = false
+      for _, pr in ipairs(m.prods) do if pr.n > 0 then any = true end end
+      local text = "Flask mix planned " .. date("%H:%M", m.t) .. ". Clear it (x next to Mix) to go back to single items."
+      if not any then return { label = "(nothing profitable at these prices)", text = text } end
+      if not ns.ahOpen then return { label = "(open the AH to buy)", text = text } end
+      return { label = ("2. Start buy phase: flask mix (%s)"):format(money(math.floor(m.spent))), text = text, run = function() BB.StartMix(m) end }
+    end
     local cur = BB.Current()
     if cur.err then return { label = "(pick an item you know)", text = cur.err } end
     local p = cur.p
@@ -8297,6 +8314,196 @@ do
              run = function() BB.Start("buy", BB.BuySteps(p), p) end }
   end
 
+
+  ---------------------------------------------------------------- 0.61.0 flask mix: spread a gold budget over several flasks
+  -- Greedy: add one flask at a time, always the kind with the most profit on that next flask. Its cost walks the live
+  -- AH listings of its herbs (Black Lotus and Dreamfoil are shared, so each kind makes the others' herbs dearer); its
+  -- sell price is the cheapest listing now, lowered MIX_STEP per flask of that kind you already hold, list or plan
+  -- (more of one kind moves its market and sells slower). Herbs in your bags are used first (no cash, valued at the
+  -- cheapest listing). Stops when the budget is spent or no kind makes a profit on its next flask.
+  BB.MIX = { 13511, 13512, 13510 }   -- Distilled Wisdom, Supreme Power, Titans
+  BB.MIX_STEP = 0.005
+  BB.MIX_DEP = 250                   -- 1-hour flask deposit (refunded on sale, lost when it doesn't sell)
+  function BB.MixIds()
+    local makers, ids, seen = BB.Makers(), {}, {}
+    for _, out in ipairs(BB.MIX) do
+      local mk = makers[out]
+      if mk then
+        if not seen[out] then seen[out] = true; ids[#ids + 1] = out end
+        for i = 1, #mk.reag, 2 do local id = mk.reag[i]; if not seen[id] and not (Vend(id) and not Typ(id)) then seen[id] = true; ids[#ids + 1] = id end end
+      end
+    end
+    return ids
+  end
+  function BB.Mix(budget, step)
+    step = step or BB.MIX_STEP
+    local makers = BB.Makers()
+    local pools, prods, missing = {}, {}, {}
+    local function Pool(id)
+      if pools[id] then return pools[id] end
+      local pl = { id = id, bag = ItemCount(id), bag0 = ItemCount(id), i = 1, used = 0, buy = 0, cash = 0, need = 0 }
+      local v = Vend(id)
+      local age = LiveAge(id)
+      local L = (age and age < LIVE_AGE) and Ladder(id) or nil
+      if L and #L > 0 and not (v and v <= L[1][1]) then
+        pl.L, pl.src = L, "live"
+        pl.ref, pl.tail = L[1][1], L[#L][1]
+      elseif v then
+        pl.L, pl.src, pl.vendor, pl.ref, pl.tail = {}, "vendor", true, v, v
+      else
+        local a, src = BB.AH(id)
+        pl.L, pl.src, pl.ref, pl.tail = {}, src or "none", a, a
+      end
+      pools[id] = pl
+      return pl
+    end
+    -- cash and full cost (cash + herbs from bags at their price) of q units; commit = really take them
+    local function Take(pl, q, commit)
+      local bag, i, used, last = pl.bag, pl.i, pl.used, pl.last
+      local cash, val = 0, 0
+      local fromBag = math.min(bag, q)
+      bag, q = bag - fromBag, q - fromBag
+      val = fromBag * (pl.ref or 0)
+      local bought = q
+      local short = 0
+      while q > 0 do
+        local row = pl.L[i]
+        if not row then
+          if not pl.tail then return nil end
+          cash, last = cash + q * pl.tail, pl.tail
+          if not pl.vendor then short = short + q end
+          q = 0
+        else
+          local a = math.min(row[2] - used, q)
+          cash, q, used, last = cash + a * row[1], q - a, used + a, row[1]
+          if used >= row[2] then i, used = i + 1, 0 end
+        end
+      end
+      if commit then
+        pl.bag, pl.i, pl.used, pl.last = bag, i, used, last
+        pl.buy, pl.cash, pl.need = pl.buy + bought, pl.cash + cash, pl.need + fromBag + bought
+        pl.short = (pl.short or 0) + short
+      end
+      return cash, cash + val
+    end
+    for _, out in ipairs(BB.MIX) do
+      local mk = makers[out]
+      if not mk then missing[#missing + 1] = ItemName(out)
+      else
+        local sell, src = BB.AH(out)
+        local stock = ItemCount(out) + ListedByMe(out)
+        local pr = { id = out, mk = mk, sell = sell, src = src, stock = stock, n = 0, casts = 0, cash = 0, cost = 0, profit = 0 }
+        for i = 1, #mk.reag, 2 do Pool(mk.reag[i]) end
+        prods[#prods + 1] = pr
+      end
+    end
+    local spent, guard = 0, 0
+    while guard < 500 do
+      guard = guard + 1
+      local best
+      for _, pr in ipairs(prods) do
+        if pr.sell then
+          local cash, full = 0, 0
+          for i = 1, #pr.mk.reag, 2 do
+            local c, f = Take(pools[pr.mk.reag[i]], pr.mk.reag[i + 1], false)
+            if not c then cash = nil; break end
+            cash, full = cash + c, full + f
+          end
+          if cash and spent + cash <= budget then
+            local per = pr.mk.per
+            local price = pr.sell * math.max(0.5, 1 - step * (pr.stock + pr.n))
+            local profit = (price * CUT - BB.MIX_DEP) * per - full
+            if profit > 0 and (not best or profit / per > best.profit / best.pr.mk.per) then
+              best = { pr = pr, cash = cash, full = full, profit = profit, price = price }
+            end
+          end
+        end
+      end
+      if not best then break end
+      local pr = best.pr
+      for i = 1, #pr.mk.reag, 2 do Take(pools[pr.mk.reag[i]], pr.mk.reag[i + 1], true) end
+      pr.casts, pr.n = pr.casts + 1, pr.n + pr.mk.per
+      pr.cash, pr.cost, pr.profit, pr.lastPrice = pr.cash + best.cash, pr.cost + best.full, pr.profit + best.profit, best.price
+      spent = spent + best.cash
+    end
+    local herbs = {}
+    for id, pl in pairs(pools) do if pl.need > 0 then herbs[#herbs + 1] = pl end end
+    table.sort(herbs, function(a, b) return a.cash > b.cash end)
+    local profit = 0
+    for _, pr in ipairs(prods) do profit = profit + pr.profit end
+    return { budget = budget, step = step, spent = spent, profit = profit, prods = prods, herbs = herbs, pools = pools, missing = missing, t = time() }
+  end
+  function BB.MixSummary(m)
+    local G = function(c) return money(math.floor(c)) end
+    local parts = {}
+    for _, pr in ipairs(m.prods) do
+      if pr.n > 0 then parts[#parts + 1] = ("%d %s (%s each)"):format(pr.n, ItemName(pr.id):gsub("^Flask of ", ""), G(pr.cost / pr.n)) end
+    end
+    local l1 = ("|cffffd100Mix|r for %s: %s"):format(G(m.budget), #parts > 0 and table.concat(parts, ", ") or "|cffff5555nothing profitable|r")
+    local l2 = ("|cffffd100Cash|r %s   |cffffd100Expected profit|r %s%s|r after the 5%% cut   |cff888888(sell price -%.1f%% per flask of a kind you hold or plan)|r"):format(
+      G(m.spent), m.profit >= 0 and "|cff33ff33+" or "|cffff5555-", G(math.abs(m.profit)), m.step * 100)
+    return l1 .. "\n" .. l2
+  end
+  -- rows for the Builder list: the flasks, then each herb with what to buy
+  function BB.MixRows(m)
+    local rows = {}
+    for _, pr in ipairs(m.prods) do
+      rows[#rows + 1] = { id = pr.id, depth = 0, q = pr.n, have = pr.stock, how = pr.n > 0 and "make" or "-", get = pr.n, tot = nil,
+                          e = { ah = pr.sell, ahSrc = pr.src, make = pr.n > 0 and pr.cost / pr.n or nil } }
+    end
+    for _, pl in ipairs(m.herbs) do
+      rows[#rows + 1] = { id = pl.id, depth = 1, q = pl.need, have = pl.bag0, how = pl.buy == 0 and "-" or (pl.vendor and "vendor" or "ah"), get = pl.buy,
+                          tot = pl.cash, avg = pl.buy > 0 and pl.cash / pl.buy or nil, short = (pl.short or 0) > 0 and pl.short or nil,
+                          e = { ah = (not pl.vendor) and pl.ref or nil, ahSrc = pl.src, vend = pl.vendor and pl.ref or nil } }
+    end
+    return rows
+  end
+  function BB.StartMix(m)
+    local steps = {}
+    for _, pl in ipairs(m.herbs) do
+      if pl.buy > 0 then
+        if pl.vendor then steps[#steps + 1] = { type = "vendor", itemID = pl.id, target = pl.bag0 + pl.buy, where = Where(pl.id) }
+        else steps[#steps + 1] = { type = "buy", itemID = pl.id, target = pl.bag0 + pl.buy, maxUnit = math.ceil((pl.last or pl.ref) * 1.03) + 1, fast = true } end
+      end
+    end
+    local cs = { { type = "note", text = "Mailbox: collect what you bought (AH purchases arrive by mail). Then press." } }
+    for _, pr in ipairs(m.prods) do
+      if pr.n > 0 then cs[#cs + 1] = { type = "craft", prof = pr.mk.prof, recipeID = pr.mk.rid, itemID = pr.id, name = pr.mk.name, qty = pr.n } end
+    end
+    local s = S()
+    s.phase, s.steps, s.i, s.st = "buy", steps, 1, {}
+    s.craftSteps, s.cash, s.spent, s.made = cs, m.spent, {}, time()
+    s.unit, s.out = nil, nil
+    Log(("builder: mix buy phase, %d steps, budget %d, plan %s"):format(#steps, m.budget,
+      table.concat((function() local t = {} for _, pr in ipairs(m.prods) do t[#t + 1] = pr.id .. "x" .. pr.n end return t end)(), " ")))
+    ns.Refresh()
+  end
+  -- price check what the mix needs, then plan it
+  function BB.PlanMix(budget, step)
+    local s = S()
+    if s.phase ~= "price" then P("builder: finish or reset the current batch first") return end
+    local function go()
+      local ok, m = pcall(BB.Mix, budget, step)
+      if not ok then P("|cffff5555mix error:|r " .. tostring(m)) return end
+      s.mix = m; BB.cur = nil
+      P(BB.MixSummary(m))
+      for _, pl in ipairs(m.herbs) do
+        if pl.buy > 0 then P(("  buy %d %s for %s (up to %s each)%s"):format(pl.buy, ItemName(pl.id), money(math.floor(pl.cash)), money(pl.last or pl.ref or 0), pl.src ~= "live" and pl.src ~= "vendor" and (" |cffff8800(" .. pl.src .. " price)|r") or "")) end
+      end
+      if #m.missing > 0 then P("  not learned: " .. table.concat(m.missing, ", ")) end
+      ns.ShowWin("build", true); ns.Refresh()
+    end
+    local stale = {}
+    for _, id in ipairs(BB.MixIds()) do local a = LiveAge(id); if not a or a >= LIVE_AGE then stale[#stale + 1] = id end end
+    if #stale > 0 and ns.ahOpen then
+      if ns.pc then P("a price check is already running") return end
+      P(("mix: checking %d live prices first..."):format(#stale))
+      ns.PriceCheck(go, stale, "build")
+    else
+      if #stale > 0 then P("|cffff8800mix: AH closed, using the last prices seen|r") end
+      go()
+    end
+  end
   ---------------------------------------------------------------- window
   table.insert(ORDER, "build")
   WIN_NAME.build = "Builder"
@@ -8363,7 +8570,8 @@ do
   function ns.FillBuildList(w)
     if w.pick then w.pick:SetText(BB.Name() .. "  v") end
     local cur = BB.Current()
-    local rows = cur.p and BB.Rows(cur.p) or {}
+    local mx = DB.bb and DB.bb.mix
+    local rows = (mx and BB.MixRows(mx)) or (cur.p and BB.Rows(cur.p)) or {}
     for i, x in ipairs(rows) do
       local r = BB.Row(w, i)
       r.x = x
@@ -8495,6 +8703,35 @@ do
     b:SetScript("OnClick", function() if S().phase ~= "price" then return end S().n = math.max(1, BB.Qty() + d); e:SetText(tostring(BB.Qty())); BB.cur = nil; ns.Refresh() end)
   end
   w.phase = Txt("", qx + 154, -27, "GameFontHighlightSmall")
+  -- 0.61.0: flask mix: gold to spend -> how many of each flask (greedy, see BB.Mix)
+  local mxX = 640
+  Txt("Mix g", mxX, -27)
+  local mb = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
+  mb:SetSize(50, 18); mb:SetPoint("TOPLEFT", mxX + 38, -23); mb:SetAutoFocus(false)
+  if mb.SetNumeric then mb:SetNumeric(true) end
+  local function planMix()
+    local g = tonumber(mb:GetText())
+    if not g or g <= 0 then P("builder: type how much gold to spend on the flask mix") return end
+    S().mixG = g
+    BB.PlanMix(g * 10000, S().mixStep)
+    mb:ClearFocus()
+  end
+  mb:SetScript("OnEnterPressed", planMix)
+  mb:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  local mp = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+  mp:SetSize(70, 20); mp:SetPoint("TOPLEFT", mxX + 94, -22); mp:SetText("Plan mix")
+  mp:SetScript("OnClick", planMix)
+  mp:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:AddLine("Flask mix", 1, 0.82, 0)
+    GameTooltip:AddLine("How many Wisdom, Supreme Power and Titans to make with this much gold. One flask at a time goes to the kind with the most profit on that next flask: herb costs walk the live listings (shared herbs get dearer for all), and each kind's sell price drops a little per flask of it you hold, list or plan.", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  mp:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  local mc = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+  mc:SetSize(22, 20); mc:SetPoint("LEFT", mp, "RIGHT", 2, 0); mc:SetText("x")
+  mc:SetScript("OnClick", function() local st = S(); if st.phase ~= "price" then P("builder: finish or reset the batch first") return end st.mix = nil; BB.cur = nil; ns.Refresh() end)
+  f:HookScript("OnShow", function() if S().mixG then mb:SetText(tostring(S().mixG)) end end)
   for _, c in ipairs(BB.COLS) do
     local h = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     h:SetPoint("TOPLEFT", 6 + c.x, -48); h:SetWidth(c.w); h:SetJustifyH(c.j or "LEFT"); h:SetText(c.h)
@@ -13094,6 +13331,13 @@ SlashCmdList.FOREVERPLAN = function(msg)
   elseif msg == "autocrate off" then DB.ui.autoCrate = false; P("crate auto hand-in off")
   elseif msg == "autocrate on" then DB.ui.autoCrate = nil; P("crate auto hand-in on")
   elseif msg == "bar" then ns.ToggleBar()
+  elseif msg:match("^mix ") then
+    local g, st = msg:match("^mix (%d+)%s*([%d%.]*)")
+    if not g then P("usage: /fp mix <gold> [step %]   e.g. /fp mix 800   or /fp mix 800 1 (sell price -1% per flask of a kind)") return end
+    DB.bb = DB.bb or { phase = "price" }
+    if tonumber(st) then DB.bb.mixStep = tonumber(st) / 100 end
+    DB.bb.mixG = tonumber(g)
+    ns.BB.PlanMix(tonumber(g) * 10000, DB.bb.mixStep)
   elseif msg == "builder" or msg == "bag" or msg == "bags" or msg:match("^bags %d+$") then
     local n = tonumber(msg:match("^bags (%d+)$"))
     if n and DB.bb and DB.bb.phase ~= "buy" and DB.bb.phase ~= "craft" then DB.bb.n = n end

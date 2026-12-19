@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.61.2"
+local VERSION = "0.61.3"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -6684,6 +6684,17 @@ do
     -- 0.60.1: products can be switched off (kept in the list, not searched or posted); Dreamfoil starts off
     c.off = c.off or {}
     if not c.v0601 then c.v0601 = true; c.off[13463] = true end
+    -- 0.61.3: Flask of Natural Accuracy. Floor 22.00g: craft cost 20.52g on 19 Dec 21:02 (Death Lotus 0.88,
+    -- 12 Demonsage 1.52, 9 Golden Sansam 0.10, Imbued Vial 0.50) -> break-even 21.63g after the cut and deposit.
+    -- Starts unticked: tick it in the window once you have some to sell.
+    if not c.v0613 then
+      c.v0613 = true
+      local have = false
+      for _, x in ipairs(c.products) do if x == 274273 then have = true end end
+      if not have then table.insert(c.products, 4, 274273) end
+      if not c.floors[274273] then c.floors[274273] = 220000 end
+      c.off[274273] = true
+    end
     return c
   end
   function TR.Lot(c, id) c = c or TR.Cfg(); return c.lots[id or c.id] or c.lot or 1 end
@@ -7899,7 +7910,7 @@ do
   ns.BB = BB
   local CUT = 0.95
   local LIVE_AGE = 900   -- live prices younger than 15 minutes count as "now"
-  BB.ITEMS = { "Runecloth Bag", "Felcloth Boots", "Runecloth Shoulders", "Mooncloth Bag", "Gilded Gloves", "Flask of Distilled Wisdom", "Flask of Supreme Power", "Flask of the Titans", "Belt of the Archmage", "Truefaith Vestments", "Greater Mageblood Elixir", "Greater Cleric's Elixir" }   -- default picker list; the picker adds any recipe you know (0.44.0)
+  BB.ITEMS = { "Runecloth Bag", "Felcloth Boots", "Runecloth Shoulders", "Mooncloth Bag", "Gilded Gloves", "Flask of Distilled Wisdom", "Flask of Supreme Power", "Flask of the Titans", "Flask of Natural Accuracy", "Leggings of Conviction", "Belt of the Archmage", "Truefaith Vestments", "Greater Mageblood Elixir", "Greater Cleric's Elixir" }   -- default picker list; the picker adds any recipe you know (0.44.0)
 
   local function Typ(id) return ns.PT and ns.PT.Typical(id) end
   local function Vend(id) return ns.PT and ns.PT.VendorBuy(id) end
@@ -8321,7 +8332,7 @@ do
   -- sell price is the cheapest listing now, lowered MIX_STEP per flask of that kind you already hold, list or plan
   -- (more of one kind moves its market and sells slower). Herbs in your bags are used first (no cash, valued at the
   -- cheapest listing). Stops when the budget is spent or no kind makes a profit on its next flask.
-  BB.MIX = { 13511, 13512, 13510 }   -- Distilled Wisdom, Supreme Power, Titans
+  BB.MIX = { 13511, 13512, 13510, 274273 }   -- Distilled Wisdom, Supreme Power, Titans, Natural Accuracy (0.61.3)
   BB.MIX_STEP = 0          -- 0.61.1: no price drop per flask by default (/fp mix <gold> <step%> to add one)
   BB.MIX_GAP = 10           -- most made minus fewest made, among kinds still worth making
   BB.MIX_DEP = 250                   -- 1-hour flask deposit (refunded on sale, lost when it doesn't sell)
@@ -8750,7 +8761,7 @@ do
   mp:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
     GameTooltip:AddLine("Flask mix", 1, 0.82, 0)
-    GameTooltip:AddLine("How many Wisdom, Supreme Power and Titans to make with this much gold. One flask at a time goes to the kind with the most profit on that next flask: herb costs walk the live listings (shared herbs get dearer for all); each flask sells at today's cheapest listing. It stops when the budget is spent or the next flask of every kind would lose money. The most made of one kind is at most 10 above the fewest (kinds that stop paying drop out of that rule).", 1, 1, 1, true)
+    GameTooltip:AddLine("How many of each flask you know (Wisdom, Supreme Power, Titans, Natural Accuracy) to make with this much gold. One flask at a time goes to the kind with the most profit on that next flask: herb costs walk the live listings (shared herbs get dearer for all); each flask sells at today's cheapest listing. It stops when the budget is spent or the next flask of every kind would lose money. The most made of one kind is at most 10 above the fewest made of any kind you know.", 1, 1, 1, true)
     GameTooltip:Show()
   end)
   mp:SetScript("OnLeave", function() GameTooltip:Hide() end)

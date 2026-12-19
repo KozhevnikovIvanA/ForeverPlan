@@ -321,7 +321,8 @@ function Update-ItemLevels($cache) {
     $chunk = @($need[$i..([Math]::Min($i + $Parallel, $need.Count) - 1)])
     $jobs = @()
     foreach ($id in $chunk) {
-      $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, "$ApiBase/data/wow/item/$id" + "?namespace=$($script:StaticNs)&locale=en_GB")
+      $iurl = "$ApiBase/data/wow/item/$id" + "?namespace=$($script:StaticNs)&locale=en_GB"
+      $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, $iurl)
       $req.Headers.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", $token)
       $jobs += @{ id = $id; task = $http.SendAsync($req) }
     }

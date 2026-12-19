@@ -6,6 +6,9 @@
 #   fp_gear.ps1                  watch: check the SavedVariables every 3 s for ~285 s, then exit (Task Scheduler restarts it)
 #   fp_gear.ps1 -Once            one pass and exit
 #   fp_gear.ps1 -Test Evan-Tanner   look one character up, save the raw answer to gear_raw\, print what was parsed
+# Extra names can also be put in gear_names.txt next to this script (one "Name Surname" per line); the watcher looks
+# them up within a few seconds of the file changing. Item levels of every item seen are looked up once in the static
+# item API and kept in item_levels.json (id -> item level).
 # Uses the same client key and token cache as fp_poll.ps1. The secret is never printed or logged.
 param(
   [string]$Test = "",
@@ -27,6 +30,9 @@ $CacheFile = Join-Path $Here "gear_cache.json"
 $LogFile = Join-Path $Here "gear.log"
 $LockFile = Join-Path $Here "gear.lock"
 $RawDir = Join-Path $Here "gear_raw"
+$NamesFile = Join-Path $Here "gear_names.txt"
+$ItemFile = Join-Path $Here "item_levels.json"
+$script:StaticNs = "static-forever-$Region"
 $TokenFile = Join-Path $Here "token.json"
 $OkTtl = 24 * 3600         # refresh found characters after 24 h (gear changes slowly; ilvl is read live in game)
 $Parallel = 8              # lookups in flight at once (Blizzard allows 100/s)
@@ -197,7 +203,8 @@ function Get-GearStats($j) {
       "UNCOMMON" { $s.un += 1 }
     }
     if ("$($it.inventory_type.type)" -eq "SHIELD") { $s.shield = 1 }
-    if ($it.item -and $it.item.id) { $ids += [string]$it.item.id }          # item level is read in game (the API gives none)
+    if ($it.item -and $it.item.id) { $ids += [string]$it.item.id }          # item level: item_levels.json / read in game
+    if ($it.item -and $it.item.key -and "$($it.item.key.href)" -match 'namespace=(static[^&]+)') { $script:StaticNs = $Matches[1] }
     if ($slot -eq "MAIN_HAND") { $mhId = [string]$it.item.id; if ("$($it.inventory_type.type)" -eq "TWOHWEAPON") { $twoH = $true } }
     if ($slot -eq "OFF_HAND") { $offHand = $true }
     if ($it.armor -and $it.armor.value) { Add-To $s "arm" $it.armor.value }
@@ -290,10 +297,42 @@ function Find-SV {
   return $f
 }
 function Read-Request($svFile) {
-  $txt = [IO.File]::ReadAllText($svFile.FullName, [Text.Encoding]::UTF8)
-  $m = [regex]::Match($txt, '\["gearReq"\]\s*=\s*"((?:[^"\\]|\\.)*)"')
-  if (-not $m.Success) { return @() }
-  return @($m.Groups[1].Value -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
+  $list = @()
+  if ($svFile) {
+    $txt = [IO.File]::ReadAllText($svFile.FullName, [Text.Encoding]::UTF8)
+    $m = [regex]::Match($txt, '\["gearReq"\]\s*=\s*"((?:[^"\\]|\\.)*)"')
+    if ($m.Success) { $list += @($m.Groups[1].Value -split ';') }
+  }
+  if (Test-Path -LiteralPath $NamesFile) { $list += @([IO.File]::ReadAllLines($NamesFile, [Text.Encoding]::UTF8)) }
+  return @($list | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and $_ -notmatch '^#' } | Select-Object -Unique)
+}
+
+# item levels for every item id in the cache, looked up once each (static item API) and kept in item_levels.json
+function Update-ItemLevels($cache) {
+  $lv = @{}
+  $old = Read-Json $ItemFile
+  if ($old) { foreach ($p in $old.PSObject.Properties) { $lv[$p.Name] = $p.Value } }
+  $need = @()
+  foreach ($k in @($cache.Keys)) { foreach ($id in ("$($cache[$k].ids)" -split ',')) { if ($id -and -not $lv.ContainsKey($id)) { $need += $id } } }
+  $need = @($need | Select-Object -Unique)
+  if ($need.Count -eq 0) { return }
+  $token = Get-Token; $got = 0; $bad = 0
+  for ($i = 0; $i -lt $need.Count; $i += $Parallel) {
+    $chunk = @($need[$i..([Math]::Min($i + $Parallel, $need.Count) - 1)])
+    $jobs = @()
+    foreach ($id in $chunk) {
+      $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, "$ApiBase/data/wow/item/$id" + "?namespace=$($script:StaticNs)&locale=en_GB")
+      $req.Headers.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", $token)
+      $jobs += @{ id = $id; task = $http.SendAsync($req) }
+    }
+    try { [void][System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($jobs | ForEach-Object { $_.task }), 30000) } catch { }
+    foreach ($j in $jobs) {
+      if ($j.task.Status -ne "RanToCompletion" -or -not $j.task.Result.IsSuccessStatusCode) { $bad++; continue }
+      try { $d = $j.task.Result.Content.ReadAsStringAsync().Result | ConvertFrom-Json; if ($d.level) { $lv[$j.id] = [int]$d.level; $got++ } else { $bad++ } } catch { $bad++ }
+    }
+  }
+  Write-Json ([pscustomobject]$lv) $ItemFile
+  Log ("item levels: {0} looked up, {1} failed ({2}); {3} known" -f $got, $bad, $script:StaticNs, $lv.Count)
 }
 
 # many lookups at once: $Parallel requests in flight, then the next batch
@@ -349,6 +388,7 @@ function Run-Pass($names) {
   }
   foreach ($k in @($cache.Keys)) { if ($now - [long]$cache[$k].asked -gt $KeepDays * 86400) { $cache.Remove($k) } }
   Save-Cache $cache
+  try { Update-ItemLevels $cache } catch { Log ("item levels: " + $_.Exception.Message) }
   if ($fetched -gt 0 -or -not (Test-Path $OutLua)) {
     Write-Lua $cache
     Log ("looked up {0} in {5:N1} s: {1} found, {2} not; {3} asked, {4} in GatherGear.lua. /reload to see them." -f $fetched, $found, $missing, $names.Count, $cache.Count, $sw.Elapsed.TotalSeconds)
@@ -378,9 +418,12 @@ try {
   $stop = (Get-Date).AddSeconds($WatchSeconds)
   do {
     $sv = Find-SV
-    if ($sv -and $sv.LastWriteTimeUtc.Ticks -ne $lastMt) {
+    $mt = 0
+    if ($sv) { $mt = $sv.LastWriteTimeUtc.Ticks }
+    if (Test-Path -LiteralPath $NamesFile) { $mt += (Get-Item -LiteralPath $NamesFile).LastWriteTimeUtc.Ticks }
+    if ($mt -ne 0 -and $mt -ne $lastMt) {
       Start-Sleep -Milliseconds 800                         # let WoW finish writing
-      $lastMt = $sv.LastWriteTimeUtc.Ticks
+      $lastMt = $mt
       $names = Read-Request $sv
       if ($names.Count -gt 0) { Run-Pass $names }
     }

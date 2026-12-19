@@ -108,8 +108,9 @@ function Get-Token([switch]$Force) {
 }
 
 # GET a profile path. Returns @{ status; text }
-function Invoke-Profile([string]$path) {
-  $url = "$ApiBase$path" + "?namespace=$Namespace&locale=en_GB"
+function Invoke-Profile([string]$path, [string]$Ns = "") {
+  if (-not $Ns) { $Ns = $Namespace }
+  $url = "$ApiBase$path" + "?namespace=$Ns&locale=en_GB"
   for ($attempt = 1; $attempt -le 2; $attempt++) {
     $token = Get-Token -Force:($attempt -eq 2)
     $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, $url)
@@ -314,9 +315,9 @@ function Update-ItemLevels($cache) {
   if ($old) { foreach ($p in $old.PSObject.Properties) { $lv[$p.Name] = $p.Value } }
   $need = @()
   foreach ($k in @($cache.Keys)) { foreach ($id in ("$($cache[$k].ids)" -split ',')) { if ($id -and -not $lv.ContainsKey($id)) { $need += $id } } }
-  $need = @($need | Select-Object -Unique)
+  $need = @($need | Select-Object -Unique | Select-Object -First 1500)
   if ($need.Count -eq 0) { return }
-  $token = Get-Token; $got = 0; $bad = 0
+  $token = Get-Token; $got = 0; $bad = 0; $retry = @()
   for ($i = 0; $i -lt $need.Count; $i += $Parallel) {
     $chunk = @($need[$i..([Math]::Min($i + $Parallel, $need.Count) - 1)])
     $jobs = @()
@@ -328,12 +329,24 @@ function Update-ItemLevels($cache) {
     }
     try { [void][System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($jobs | ForEach-Object { $_.task }), 30000) } catch { }
     foreach ($j in $jobs) {
-      if ($j.task.Status -ne "RanToCompletion" -or -not $j.task.Result.IsSuccessStatusCode) { $bad++; continue }
+      $code = 0
+      if ($j.task.Status -eq "RanToCompletion") { $code = [int]$j.task.Result.StatusCode }
+      if ($code -ne 200) { $retry += $j.id; continue }
       try { $d = $j.task.Result.Content.ReadAsStringAsync().Result | ConvertFrom-Json; if ($d.level) { $lv[$j.id] = [int]$d.level; $got++ } else { $bad++ } } catch { $bad++ }
     }
+    Start-Sleep -Milliseconds 150                             # stay well under Blizzard's per-second limit
+  }
+  # failed ones (throttled or dropped): once more, one at a time, slowly
+  $codes = @{}
+  foreach ($id in $retry) {
+    $r = Invoke-Profile ("/data/wow/item/$id") -Ns $script:StaticNs
+    $codes["$($r.status)"] = 1 + [int]$codes["$($r.status)"]
+    if ($r.status -eq 200) { try { $d = $r.text | ConvertFrom-Json; if ($d.level) { $lv[$id] = [int]$d.level; $got++ } else { $bad++ } } catch { $bad++ } } else { $bad++ }
+    Start-Sleep -Milliseconds 60
   }
   Write-Json ([pscustomobject]$lv) $ItemFile
-  Log ("item levels: {0} looked up, {1} failed ({2}); {3} known" -f $got, $bad, $script:StaticNs, $lv.Count)
+  $cs = ($codes.Keys | ForEach-Object { "HTTP $_ x$($codes[$_])" }) -join ", "
+  Log ("item levels: {0} looked up, {1} failed ({2}; retries: {3}); {4} known" -f $got, $bad, $script:StaticNs, $cs, $lv.Count)
 }
 
 # many lookups at once: $Parallel requests in flight, then the next batch

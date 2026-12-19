@@ -317,6 +317,12 @@ function Update-ItemLevels($cache) {
   foreach ($k in @($cache.Keys)) { foreach ($id in ("$($cache[$k].ids)" -split ',')) { if ($id -and -not $lv.ContainsKey($id)) { $need += $id } } }
   $need = @($need | Select-Object -Unique | Select-Object -First 1500)
   if ($need.Count -eq 0) { return }
+  if ($script:StaticNs -eq "static-forever-$Region" -and (Test-Path $RawDir)) {   # items live in the versioned namespace
+    foreach ($f in @(Get-ChildItem -Path $RawDir -Filter *.json | Sort-Object LastWriteTime -Descending | Select-Object -First 3)) {
+      $m = [regex]::Match([IO.File]::ReadAllText($f.FullName), 'namespace=(static[^"&]+)')
+      if ($m.Success) { $script:StaticNs = $m.Groups[1].Value; break }
+    }
+  }
   $token = Get-Token; $got = 0; $bad = 0; $retry = @()
   for ($i = 0; $i -lt $need.Count; $i += $Parallel) {
     $chunk = @($need[$i..([Math]::Min($i + $Parallel, $need.Count) - 1)])

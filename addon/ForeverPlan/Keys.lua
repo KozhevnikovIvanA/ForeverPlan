@@ -35,7 +35,7 @@ local SIDE = {
   { key = "C", name = "C", slot = 25, body = MOUNT },
   { key = "SHIFT-C", name = "sC", slot = 26, l = { "x", "Holy Fire" } },
   { key = "CTRL-C", name = "cC", slot = 27, l = { "h", "Prayer of Shadow Protection" } },
-  { key = "V", name = "V", slot = 28, l = { "u", "Enriched Manna Biscuit" } },
+  { key = "V", name = "V", slot = 28, body = "#showtooltip\n/click ForeverPlanFood", icon = 132805 },   -- best food in your bags, see Food below
   { key = "SHIFT-V", name = "sV", slot = 29, l = { "u", "Conjured Crystal Water" } },
   { key = "CTRL-V", name = "cV", slot = 30, l = { "p", "Perception" } },
   { key = "5", name = "5", slot = 31, l = { "u", "Hearthstone" } },
@@ -84,7 +84,7 @@ local function Plan()
     end
   end
   for i, e in ipairs(SIDE) do
-    out[#out + 1] = { name = "FPK " .. e.name, body = e.body or K.Body(e.l), slot = e.slot, bind = e.key, cmd = "MULTIACTIONBAR3BUTTON" .. (e.slot - 24) }
+    out[#out + 1] = { name = "FPK " .. e.name, body = e.body or K.Body(e.l), icon = e.icon, slot = e.slot, bind = e.key, cmd = "MULTIACTIONBAR3BUTTON" .. (e.slot - 24) }
   end
   return out
 end
@@ -96,9 +96,9 @@ function K.Apply()
   for _, b in ipairs(plan) do
     if b.body then
       local i = GetMacroIndexByName(b.name)
-      if i and i > 0 then pcall(EditMacro, i, b.name, nil, b.body)
+      if i and i > 0 then pcall(EditMacro, i, b.name, b.icon, b.body)
       else
-        local ok, idx = pcall(CreateMacro, b.name, 134400, b.body, false)
+        local ok, idx = pcall(CreateMacro, b.name, b.icon or 134400, b.body, false)
         if ok and idx and idx > 0 then made = made + 1 else failed[#failed + 1] = b.name end
       end
     end
@@ -184,12 +184,77 @@ function K.VuhDo()
   P("VuhDo clicks written: left GH r2, middle GH r4, Ctrl+middle GH r1, Shift+middle Flash Heal, right Renew, Mouse 5 Prayer of Mending. /reload to use them.")
 end
 
+-- Food (V): one hidden secure button that always points at the best thing to eat or drink in your bags, picked
+-- out of combat whenever your bags change: mage food first (conjured water, then conjured bread), then Enriched
+-- Manna Biscuit, then other drinks, then other food; within each, the highest item level. The V macro clicks it.
+do
+  local fb = CreateFrame("Button", "ForeverPlanFood", UIParent, "SecureActionButtonTemplate")
+  fb:RegisterForClicks("AnyUp", "AnyDown")
+  fb:Hide()
+  K.food = fb
+  local BISCUIT = 13724
+  local function Group(id, name, spell)
+    local conj = name:find("^Conjured") ~= nil
+    local drink = spell == "Drink" or spell == "Refreshment" or spell == "Food & Drink"
+    local food = drink or spell == "Food"
+    if not food then return nil end
+    if conj and drink then return 1 end
+    if conj then return 2 end
+    if id == BISCUIT then return 3 end
+    if drink then return 4 end
+    return 5
+  end
+  function K.PickFood()
+    local best
+    local nb = (NUM_BAG_SLOTS or 4)
+    for bag = 0, nb do
+      for slot = 1, (C_Container.GetContainerNumSlots(bag) or 0) do
+        local info = C_Container.GetContainerItemInfo(bag, slot)
+        local id = info and info.itemID
+        if id then
+          local name, _, _, ilvl, minLvl = C_Item.GetItemInfo(id)
+          local spell = C_Item.GetItemSpell and C_Item.GetItemSpell(id)
+          if name and spell and (minLvl or 0) <= UnitLevel("player") then
+            local g = Group(id, name, spell)
+            if g then
+              local k = g * 1000 - (ilvl or 0)
+              if not best or k < best.k then best = { k = k, bag = bag, slot = slot, id = id, name = name, g = g } end
+            end
+          end
+        end
+      end
+    end
+    return best
+  end
+  function K.UpdateFood()
+    if InCombatLockdown() then K.foodDirty = true return end
+    K.foodDirty = false
+    local b = K.PickFood()
+    if b then fb:SetAttribute("type", "item"); fb:SetAttribute("item", b.bag .. " " .. b.slot)
+    else fb:SetAttribute("type", nil); fb:SetAttribute("item", nil) end
+    K.foodNow = b
+    -- the V key presses this button straight away (the bar button's /click is for mouse clicks); set out of combat
+    if not K.foodBound then SetOverrideBindingClick(fb, true, "V", "ForeverPlanFood", "LeftButton"); K.foodBound = true end
+  end
+  local ev = CreateFrame("Frame")
+  for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "BAG_UPDATE_DELAYED", "PLAYER_REGEN_ENABLED", "GET_ITEM_INFO_RECEIVED" }) do pcall(ev.RegisterEvent, ev, e) end
+  ev:SetScript("OnEvent", function(_, e)
+    if e == "GET_ITEM_INFO_RECEIVED" and K.foodNow then return end
+    if e == "PLAYER_REGEN_ENABLED" and not K.foodDirty then return end
+    K.UpdateFood()
+  end)
+end
+
 SLASH_FOREVERPLANKEYS1 = "/fpkeys"
 SlashCmdList.FOREVERPLANKEYS = function(msg)
   msg = (msg or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
   if msg == "apply" then K.Apply()
   elseif msg == "undo" then K.Undo()
   elseif msg == "vuhdo" then K.VuhDo()
+  elseif msg == "food" then
+    K.UpdateFood()
+    local b = K.foodNow
+    P(b and ("V eats/drinks: %s (bag %d slot %d)"):format(b.name, b.bag, b.slot) or "V: nothing to eat or drink in your bags")
   elseif msg == "show" then for _, b in ipairs(Plan()) do print(b.name .. " [" .. b.bind .. "]: " .. (b.body or "(empty)"):gsub("\n", " | ")) end
-  else P("/fpkeys apply | vuhdo | undo | show") end
+  else P("/fpkeys apply | vuhdo | undo | show | food") end
 end

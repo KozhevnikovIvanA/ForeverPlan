@@ -3,8 +3,9 @@
 ## Notes: AH scan export, Claude-written Plan.lua, one-press "next action" for buying, posting and crafting.
 ## Author: Ivan
 ## Version: 0.18.0
-## SavedVariables: ForeverPlanDB
+## SavedVariables: ForeverPlanDB, ForeverPlanDiag
 
+Diag.lua
 Plan.lua
 Market.lua
 Writs.lua

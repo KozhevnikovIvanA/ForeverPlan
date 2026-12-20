@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.62.1"
+local VERSION = "0.62.2"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -922,6 +922,7 @@ local function DoSearch(id)
   local key = C_AuctionHouse.MakeItemKey(id)
   local po = (Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0
   ns.search = { itemID = id, pending = true, time = GetTime(), tp = (GetTimePreciseSec and GetTimePreciseSec()) or GetTime(), rows = {} }
+  ns.ownSearch = { id = id, t = GetTime() }   -- 0.62.2: results of this search are ours (Trader, price checks...), not your click
   local ok = call(C_AuctionHouse.SendSearchQuery, key, { { sortOrder = po, reverseSort = false } }, true)
   if not ok then ns.search = nil end
   if ok and ns.SN and ns.SN.TR then pcall(ns.SN.TR, "s") end
@@ -953,7 +954,9 @@ local function OnCommodityResults(id)
   ns.search = { itemID = id, kind = "commodity", rows = rows, time = GetTime(), rTP = (GetTimePreciseSec and GetTimePreciseSec()) or GetTime() }
   ns.searchCache[id] = ns.search
   SaveSample(id, "commodity", rows)
-  if ns.RepostOnResults then local okR, errR = pcall(ns.RepostOnResults, id); if not okR then Log("repost: " .. tostring(errR)) end end
+  local ours = ns.ownSearch and ns.ownSearch.id == id and GetTime() - ns.ownSearch.t < 15
+  if ours then ns.ownSearch = nil end
+  if ns.RepostOnResults then local okR, errR = pcall(ns.RepostOnResults, id, ours); if not okR then Log("repost: " .. tostring(errR)) end end
   ns.Refresh()
   if ns.SN and ns.SN.TR then pcall(ns.SN.TR, "r") end
   if ns.SN and ns.SN.Step then C_Timer.After(0, function() pcall(ns.SN.Step) end) end   -- 0.53.3: act on the new list now
@@ -6528,7 +6531,8 @@ do
     -- 0.44.9: keep the last list (and the button) while a re-search is in flight; the Trader re-searches every few s
     if not e and Searching(id) then return { label = "Searching...", text = nm } end
     if not e then return { label = "Search " .. nm, text = "No fresh price list for " .. nm .. " (commodities only).", run = function() DoSearch(id) end } end
-    local L = { ("|cffffd100%s|r  your rows in the price list (%d rows, 1 = front)"):format(nm, e.total) }
+    local L = { ("|cffffd100%s|r  your rows in the price list (%d rows, 1 = front)"):format(nm, e.total),
+                "|cff888888stays on this item: click another of your auctions in the Auctions tab to switch|r" }
     for i = #e.rows, 1, -1 do
       local r = e.rows[i]
       local tag = (e.next == r) and "|cffff9933next >|r" or r.gone and "|cff888888cancelled|r" or (not r.t) and "|cff888888-|r" or "      "
@@ -6568,8 +6572,11 @@ do
     return { label = "(no listings)", text = text }
   end
   -- called for every commodity price list: follow the item you open in the Auctions tab
-  function ns.RepostOnResults(id)
+  -- 0.62.2: once an item is picked it stays put: only a search YOU make (clicking one of your auctions, or searching
+  -- it yourself) switches it. The addon's own searches (Trader, price checks, refreshes) never move it.
+  function ns.RepostOnResults(id, ours)
     if not (DB and id) or ns.ahNeutral then return end
+    if ours and RP.item and RP.item ~= id then return end
     local s = ns.searchCache[id]
     local mineHere = false
     for _, r in ipairs((s and s.rows) or {}) do if (r.own or 0) > 0 then mineHere = true break end end

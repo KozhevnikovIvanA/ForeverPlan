@@ -275,7 +275,56 @@ SlashCmdList.FOREVERPLANHEAL = function(msg)
     HC.Thresholds()
     P(string.format("green from %d missing (GH r1 %d), yellow from %d (r2 %d), orange from %d (r4 %d), red under %d%% health. %s Mode: %s",
       HC.need[1], HC.heal[1], HC.need[2], HC.heal[2], HC.need[4], HC.heal[4], c.red or 35, c.on and "On." or "Off.", tostring(HC.mode or "no frames yet") .. (ForeverPlanDB.healColorMode and (" (" .. ForeverPlanDB.healColorMode .. ")") or "")))
-  else P("/fpheal (on/off), /fpheal demo, /fpheal info, /fpheal red <percent>, /fpheal pom on|always|off") end
+  elseif msg == "vd" then HC.VdCheck()
+  elseif msg:match("^vdmove") then
+    local x, y = msg:match("^vdmove%s+(%-?%d+)%s+(%-?%d+)")
+    HC.VdMove(tonumber(x) or -350, tonumber(y) or -120)
+  else P("/fpheal (on/off), /fpheal demo, /fpheal info, /fpheal red <percent>, /fpheal pom on|always|off, /fpheal vd (VuhDo panel check), /fpheal vdmove [x y]") end
+end
+
+-- VuhDo panel check (chat lines are cut at 255 characters, so the checks live here): every panel Vd1..Vd10, whether it
+-- is shown and where, VuhDo's show/hide settings, and the frames under the mouse right now.
+function HC.VdCheck()
+  local C = _G.VUHDO_CONFIG
+  if not C then P("VuhDo isn't loaded") return end
+  local n = 0
+  for i = 1, 10 do
+    local pnl = _G["Vd" .. i]
+    if pnl then
+      n = n + 1
+      local ok, l, t = pcall(function() return pnl:GetLeft(), pnl:GetTop() end)
+      P(("VuhDo panel %d: %s, left %s top %s, size %dx%d, mouse %s, movable %s"):format(i, pnl:IsShown() and "shown" or "hidden",
+        ok and l and math.floor(l) or "?", ok and t and math.floor(t) or "?", math.floor(pnl:GetWidth() or 0), math.floor(pnl:GetHeight() or 0),
+        tostring(pnl:IsMouseEnabled()), tostring(pnl:IsMovable())))
+    end
+  end
+  if n == 0 then P("no VuhDo panels exist (Vd1..Vd10)") end
+  P(("show panels %s, lock %s, lock in fight %s, hide solo %s, hide in party %s, may move now %s; screen %dx%d"):format(tostring(C.SHOW_PANELS), tostring(C.LOCK_PANELS),
+    tostring(C.LOCK_IN_FIGHT), tostring(C.HIDE_PANELS_SOLO), tostring(C.HIDE_PANELS_PARTY),
+    tostring(_G.VUHDO_mayMoveHealPanels and VUHDO_mayMoveHealPanels()), math.floor(UIParent:GetWidth()), math.floor(UIParent:GetHeight())))
+  local foci = (GetMouseFoci and GetMouseFoci()) or { GetMouseFocus and GetMouseFocus() }
+  for _, f in ipairs(foci or {}) do
+    local chain, x = {}, f
+    while x and #chain < 5 do chain[#chain + 1] = tostring(x:GetName() or "(unnamed)"); x = x:GetParent() end
+    P("under the mouse: " .. table.concat(chain, " < "))
+  end
+end
+-- put every shown VuhDo panel near the screen centre (x, y = offset of the first; the next ones 220 to the right) and
+-- save it through VuhDo's own functions so it stays there
+function HC.VdMove(x, y)
+  if InCombatLockdown() then P("not in combat") return end
+  local k = 0
+  for i = 1, 10 do
+    local pnl = _G["Vd" .. i]
+    if pnl and pnl:IsShown() then
+      pnl:ClearAllPoints(); pnl:SetPoint("CENTER", UIParent, "CENTER", x + k * 220, y)
+      pcall(VUHDO_savePanelCoords, pnl)
+      pcall(VUHDO_saveCurrentProfilePanelPosition, i)
+      k = k + 1
+      P(("VuhDo panel %d moved to %d, %d"):format(i, x + (k - 1) * 220, y))
+    end
+  end
+  if k == 0 then P("no shown VuhDo panel to move: /vd show first, then /fpheal vd") end
 end
 
 HC.Thresholds()

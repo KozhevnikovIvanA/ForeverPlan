@@ -48,6 +48,7 @@ function HC.Thresholds()
   for r, id in pairs(GH) do HC.heal[r] = TooltipMid(id) or HC.heal[r] or DEFAULT[r] end
   HC.need = { [1] = HC.heal[1] * FIT, [2] = HC.heal[2] * FIT, [4] = HC.heal[4] * FIT }
   HC.curves = {} -- rebuild per max health
+  HC.abs, HC.redCv = nil, nil
 end
 
 ---------------------------------------------------------------- colour curve per max health
@@ -80,6 +81,47 @@ local function Curve(maxHP)
   return cv
 end
 
+---------------------------------------------------------------- curves that need no max health
+-- Other players' max health is hidden too, so the main colour comes from their missing health (absolute, with
+-- incoming heals) through a step curve; the red emergency border comes from health percent. Neither needs a max.
+HC.abs, HC.redCv = nil, nil
+local function AbsCurve()
+  if HC.abs then return HC.abs end
+  if not (C_CurveUtil and C_CurveUtil.CreateColorCurve and Enum and Enum.LuaCurveType) then return nil end
+  local cv = C_CurveUtil.CreateColorCurve()
+  cv:SetType(Enum.LuaCurveType.Step)
+  cv:AddPoint(0, CreateColor(0, 0, 0, 0))
+  cv:AddPoint(HC.need[1], C("green", 1))
+  cv:AddPoint(HC.need[2], C("yellow", 1))
+  cv:AddPoint(HC.need[4], C("orange", 1))
+  cv:AddPoint(1000000, C("orange", 1))
+  HC.abs = cv
+  return cv
+end
+local function RedCurve()
+  if HC.redCv then return HC.redCv end
+  if not (C_CurveUtil and C_CurveUtil.CreateColorCurve and Enum and Enum.LuaCurveType) then return nil end
+  local cv = C_CurveUtil.CreateColorCurve()
+  cv:SetType(Enum.LuaCurveType.Step)
+  cv:AddPoint(0, C("red", 1))
+  cv:AddPoint((Cfg().red or 35) / 100, CreateColor(0, 0, 0, 0))
+  cv:AddPoint(1, CreateColor(0, 0, 0, 0))
+  HC.redCv = cv
+  return cv
+end
+-- missing health -> colour; returns nil if this client can't evaluate a hidden number
+local function MissingColor(unit)
+  if not UnitHealthMissing then return nil end
+  local cv = AbsCurve(); if not cv then return nil end
+  local ok, c = pcall(function()
+    local m = UnitHealthMissing(unit, true)
+    if cv.Evaluate then return cv:Evaluate(m) end
+  end)
+  if ok and type(c) == "table" then return c end
+  if not HC.absWarned then HC.absWarned = true; ForeverPlanDB = ForeverPlanDB or {}; ForeverPlanDB.healColorMode = "abs failed: " .. tostring(c) end
+  return nil
+end
+
 ---------------------------------------------------------------- overlays on VuhDo buttons
 local made = setmetatable({}, { __mode = "k" })
 local function Overlay(btn)
@@ -101,13 +143,25 @@ local function Overlay(btn)
     if pts[3] > 0 then t:SetWidth(pts[3]) else t:SetHeight(pts[4]) end
     edges[i] = t
   end
-  o = { f = f, fill = fill, edges = edges }
+  local reds = {}
+  for i, pts in ipairs({ { "TOPLEFT", "TOPRIGHT", 0, 3 }, { "BOTTOMLEFT", "BOTTOMRIGHT", 0, 3 }, { "TOPLEFT", "BOTTOMLEFT", 3, 0 }, { "TOPRIGHT", "BOTTOMRIGHT", 3, 0 } }) do
+    local t = f:CreateTexture(nil, "OVERLAY", nil, 7)
+    t:SetColorTexture(1, 1, 1, 1)
+    t:SetPoint(pts[1], f, pts[1]); t:SetPoint(pts[2], f, pts[2])
+    if pts[3] > 0 then t:SetWidth(pts[3]) else t:SetHeight(pts[4]) end
+    t:SetVertexColor(0, 0, 0, 0)
+    reds[i] = t
+  end
+  o = { f = f, fill = fill, edges = edges, reds = reds }
   made[btn] = o
   return o
 end
 local function Paint(o, r, g, b, a)
   o.fill:SetVertexColor(r, g, b, a)
   for _, t in ipairs(o.edges) do t:SetVertexColor(r, g, b, a) end
+end
+local function PaintRed(o, c)
+  for _, t in ipairs(o.reds) do if c then t:SetVertexColor(c.r, c.g, c.b, c.a) else t:SetVertexColor(0, 0, 0, 0) end end
 end
 
 HC.demoUntil = 0
@@ -123,10 +177,18 @@ local function UpdateAll()
     local dead = UnitIsDeadOrGhost(unit)
     if Sec(dead) then dead = false end
     local cv = (on and not demo and not dead and maxHP and not Sec(maxHP) and maxHP > 0) and Curve(maxHP) or nil
-    local col
-    if cv then
-      local ok, c = pcall(UnitHealthPercent, unit, true, cv)
-      if ok then col = c end
+    local col, red
+    if on and not demo and not dead then
+      col = MissingColor(unit)
+      if col then
+        HC.mode = "missing"
+        local rc = RedCurve()
+        if rc then local ok, c = pcall(UnitHealthPercent, unit, true, rc); if ok then red = c end end
+      elseif cv then
+        HC.mode = "max"
+        local ok, c = pcall(UnitHealthPercent, unit, true, cv)
+        if ok then col = c end
+      end
     end
     for _, btn in ipairs(list) do
       if btn and btn.IsShown and btn:IsShown() then
@@ -134,9 +196,9 @@ local function UpdateAll()
         n = n + 1
         if demo then
           local c = COL[DEMO[(n - 1) % 4 + 1]]
-          Paint(o, c[1], c[2], c[3], 1); o.f:Show()
+          Paint(o, c[1], c[2], c[3], 1); PaintRed(o, nil); o.f:Show()
         elseif col and on then
-          Paint(o, col.r, col.g, col.b, col.a); o.f:Show()
+          Paint(o, col.r, col.g, col.b, col.a); PaintRed(o, red); o.f:Show()
         else
           o.f:Hide()
         end
@@ -205,15 +267,15 @@ SlashCmdList.FOREVERPLANHEAL = function(msg)
   local c = Cfg()
   if msg == "" then c.on = not c.on; P(c.on and "on" or "off")
   elseif msg == "demo" then HC.demoUntil = GetTime() + 4; P("demo: every frame in the four colours for 4 s")
-  elseif msg:match("^red%s+%d+") then c.red = tonumber(msg:match("(%d+)")); HC.curves = {}; P("emergency line " .. c.red .. "% health")
+  elseif msg:match("^red%s+%d+") then c.red = tonumber(msg:match("(%d+)")); HC.curves = {}; HC.redCv = nil; P("emergency line " .. c.red .. "% health")
   elseif msg:match("^pom") then
     local v = msg:match("^pom%s+(%a+)")
     if v == "on" or v == "off" or v == "always" then c.pom = v end
     P("Prayer of Mending ready sound: " .. (c.pom or "on") .. " (on = in combat, always, off)")
   elseif msg == "info" then
     HC.Thresholds()
-    P(string.format("green from %d missing (GH r1 %d), yellow from %d (r2 %d), orange from %d (r4 %d), red under %d%% health. %s",
-      HC.need[1], HC.heal[1], HC.need[2], HC.heal[2], HC.need[4], HC.heal[4], c.red or 35, c.on and "On." or "Off."))
+    P(string.format("green from %d missing (GH r1 %d), yellow from %d (r2 %d), orange from %d (r4 %d), red under %d%% health. %s Mode: %s",
+      HC.need[1], HC.heal[1], HC.need[2], HC.heal[2], HC.need[4], HC.heal[4], c.red or 35, c.on and "On." or "Off.", tostring(HC.mode or "no frames yet") .. (ForeverPlanDB.healColorMode and (" (" .. ForeverPlanDB.healColorMode .. ")") or "")))
   else P("/fpheal (on/off), /fpheal demo, /fpheal info, /fpheal red <percent>, /fpheal pom on|always|off") end
 end
 

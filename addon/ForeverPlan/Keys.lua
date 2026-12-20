@@ -24,8 +24,8 @@ local COLS = {
   { key = "E", n = { "h", "Renew" }, s = { "p", "Holy Nova" }, c = { "p", "Inner Fire" } },
   { key = "R", n = { "p", "Prayer of Healing" }, s = { "p", "Prayer of Healing", focus = true }, c = { "h", "Prayer of Fortitude" } },
   { key = "F", n = { "p", "Fade" }, s = { "p", "Psychic Scream" }, c = { "h", "Prayer of Spirit" } },
-  { key = "T", n = { "x", "Shadow Word: Pain" }, s = { "x", "Shoot" }, c = { "x", "Smite" } },
-  { key = "G", n = { "d", "Resurrection" }, s = { "h", "Levitate" }, c = { "x", "Mind Soothe" } },
+  { key = "T", n = { "x", "Shadow Word: Pain" }, s = { "x", "Shoot" }, c = { "x", "Devouring Plague" } },
+  { key = "G", n = { "d", "Resurrection" }, s = { "h", "Levitate" }, c = { "x", "Smite" } },
   { key = "Z", n = { "u", "13" }, s = { "u", "14" }, c = { "p", "Will to Survive" } },
   { key = "X", n = { "u", "Demonic Rune" }, s = { "x", "Shackle Undead" }, c = { "x", "Mind Control" } },
 }

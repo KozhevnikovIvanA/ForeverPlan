@@ -1670,6 +1670,7 @@ function ns.RepTrack(e, a1, a2, a3)
     cx.quest = (t or ns.lastQuestTitle or ("quest " .. tostring(a1))) .. (cx.n > 1 and (" x" .. cx.n) or "")
     RepSoon()
   elseif e == "CHAT_MSG_COMBAT_FACTION_CHANGE" then
+    if issecretvalue and issecretvalue(a1) then return end
     local f, n = (a1 or ""):match("^Reputation with (.+) increased by (%d+)")
     if f and f:find("Commerce", 1, true) then local cx = RepCtx(); cx.chatRep = (cx.chatRep or 0) + tonumber(n) end
     RepSoon()
@@ -10263,6 +10264,7 @@ do
         return
       end
       if type(msg) ~= "string" then return end
+      if issecretvalue and issecretvalue(msg) then return end -- 0.61.4: system messages are hidden in instances
       if msg:find("buyer") then Log("precise: system msg: " .. msg) end
       if not pat then
         local f = ERR_AUCTION_SOLD_S or "A buyer has been found for your auction of %s."

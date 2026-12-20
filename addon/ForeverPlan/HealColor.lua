@@ -184,6 +184,21 @@ pe:SetScript("OnEvent", function(_, _, _, _, sid)
   pomTimer = C_Timer.NewTimer(POM_CD, PomReady)
 end)
 
+---------------------------------------------------------------- blocked-action catcher (diagnostics)
+-- Records which function the game blocked when it shows "ForeverPlan has been blocked from an action".
+local bk = CreateFrame("Frame")
+bk:RegisterEvent("ADDON_ACTION_BLOCKED")
+bk:RegisterEvent("ADDON_ACTION_FORBIDDEN")
+bk:SetScript("OnEvent", function(_, e, addon, func)
+  if addon ~= "ForeverPlan" then return end
+  ForeverPlanDB = ForeverPlanDB or {}
+  ForeverPlanDB.blocked = ForeverPlanDB.blocked or {}
+  local st = debugstack and debugstack(3, 12, 0) or ""
+  table.insert(ForeverPlanDB.blocked, { at = time(), e = e, func = tostring(func), stack = st })
+  while #ForeverPlanDB.blocked > 20 do table.remove(ForeverPlanDB.blocked, 1) end
+  print("|cff66ccffFP:|r blocked " .. tostring(func) .. " (" .. e .. ")")
+end)
+
 SLASH_FOREVERPLANHEAL1 = "/fpheal"
 SlashCmdList.FOREVERPLANHEAL = function(msg)
   msg = (msg or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")

@@ -12829,7 +12829,8 @@ do
   f:RegisterEvent("PLAYER_ENTERING_WORLD")
   f:SetScript("OnEvent", function(self)
     self:UnregisterEvent("PLAYER_ENTERING_WORLD")
-    C_Timer.After(4, function() ns.SyncMacros(false) end)
+    -- 0.61.6: no automatic rewrite at login. Forever blocks EditMacro without a key press, so it never stuck and
+    -- raised "ForeverPlan has been blocked from an action" on every reload. /fp macros still updates them.
   end)
 end
 

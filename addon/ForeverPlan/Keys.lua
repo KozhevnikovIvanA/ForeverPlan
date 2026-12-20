@@ -193,11 +193,24 @@ do
   fb:Hide()
   K.food = fb
   local BISCUIT = 13724
-  local function Group(id, name, spell)
+  local DRINKWORD = { "Water", "Juice", "Milk", "Dew", "Nectar", "Tea", "Coffee", "Cider", "Ale", "Wine" }
+  local function SpellName(id)
+    local f = (C_Item and C_Item.GetItemSpell) or GetItemSpell
+    if not f then return nil end
+    local ok, sp = pcall(f, id)
+    return ok and sp or nil
+  end
+  -- food and drink = consumable class 0, subclass 5 ("Food & Drink"); drink if its spell is Drink/Refreshment or the
+  -- name says water, juice, milk... (Forever names the spells differently on some items)
+  local function Group(id, name)
+    local classID, subID
+    if C_Item and C_Item.GetItemInfoInstant then local _, _, _, _, _, c, sc = C_Item.GetItemInfoInstant(id); classID, subID = c, sc end
+    local spell = SpellName(id) or ""
+    local isFood = (classID == 0 and subID == 5) or spell == "Food" or spell == "Drink" or spell == "Refreshment"
+    if not isFood then return nil end
+    local drink = spell:find("Drink") or spell:find("Refreshment")
+    if not drink then for _, w in ipairs(DRINKWORD) do if name:find(w) then drink = true break end end end
     local conj = name:find("^Conjured") ~= nil
-    local drink = spell == "Drink" or spell == "Refreshment" or spell == "Food & Drink"
-    local food = drink or spell == "Food"
-    if not food then return nil end
     if conj and drink then return 1 end
     if conj then return 2 end
     if id == BISCUIT then return 3 end
@@ -205,17 +218,19 @@ do
     return 5
   end
   function K.PickFood()
-    local best
-    local nb = (NUM_BAG_SLOTS or 4)
+    local best, seen = nil, 0
+    local nb = (NUM_TOTAL_EQUIPPED_BAG_SLOTS or NUM_BAG_SLOTS or 4)
+    local lvl = UnitLevel("player") or 60
     for bag = 0, nb do
       for slot = 1, (C_Container.GetContainerNumSlots(bag) or 0) do
         local info = C_Container.GetContainerItemInfo(bag, slot)
         local id = info and info.itemID
         if id then
+          seen = seen + 1
           local name, _, _, ilvl, minLvl = C_Item.GetItemInfo(id)
-          local spell = C_Item.GetItemSpell and C_Item.GetItemSpell(id)
-          if name and spell and (minLvl or 0) <= UnitLevel("player") then
-            local g = Group(id, name, spell)
+          name = name or ""
+          if (minLvl or 0) <= lvl then
+            local g = Group(id, name)
             if g then
               local k = g * 1000 - (ilvl or 0)
               if not best or k < best.k then best = { k = k, bag = bag, slot = slot, id = id, name = name, g = g } end
@@ -224,6 +239,7 @@ do
         end
       end
     end
+    K.foodSeen = seen
     return best
   end
   function K.UpdateFood()
@@ -254,7 +270,7 @@ SlashCmdList.FOREVERPLANKEYS = function(msg)
   elseif msg == "food" then
     K.UpdateFood()
     local b = K.foodNow
-    P(b and ("V eats/drinks: %s (bag %d slot %d)"):format(b.name, b.bag, b.slot) or "V: nothing to eat or drink in your bags")
+    P(b and ("V eats/drinks: %s (bag %d slot %d)"):format(b.name, b.bag, b.slot) or ("V: nothing to eat or drink found (%d items checked)"):format(K.foodSeen or 0))
   elseif msg == "show" then for _, b in ipairs(Plan()) do print(b.name .. " [" .. b.bind .. "]: " .. (b.body or "(empty)"):gsub("\n", " | ")) end
   else P("/fpkeys apply | vuhdo | undo | show | food") end
 end

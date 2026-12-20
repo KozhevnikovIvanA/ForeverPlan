@@ -276,7 +276,36 @@ local function Seq()
   return s
 end
 
+-- Quick: only what the raid logs can't answer. ~30 casts.
+local function Quick()
+  local s = {}
+  local function add(id, tag) if id then s[#s + 1] = { id = id, tag = tag } end end
+  local g = {}
+  for _, e in ipairs(LAB.ranks["Greater Heal"] or {}) do g[e.rank] = e.id end
+  local h4, g4, inf = Top("Heal"), Top("Greater Heal"), Top("Inner Focus")
+  -- 1) Does Litany refund when the previous heal is another rank of the same spell?
+  add(h4, "GH2-GH4")
+  for _ = 1, 8 do add(g[2], "GH2-GH4"); add(g4, "GH2-GH4") end
+  -- 2) How much +healing does Greater Heal rank 1 keep (downranking)? Alternate with Heal r4 so Litany stays on.
+  for _ = 1, 6 do add(g[1], "GH1"); add(h4, "GH1") end
+  -- 3) Inner Focus: free cast, and does the next different heal still refund?
+  add(inf, "IF"); add(g4, "IF"); add(h4, "IF")
+  return s
+end
+
+local function SaveTooltips()
+  local me = DBL()
+  me.tips = me.tips or {}
+  for id in pairs(LAB.byId) do
+    pcall(function()
+      local d = (C_Spell and C_Spell.GetSpellDescription and C_Spell.GetSpellDescription(id)) or (GetSpellDescription and GetSpellDescription(id))
+      if d and not Sec(d) and d ~= "" then me.tips[id] = Label(id) .. " | " .. d end
+    end)
+  end
+end
+
 local SCRIPTS = {
+  q = { quick = true, desc = "quick: Greater Heal r2/r4 Litany check, Greater Heal r1, Inner Focus (~30 casts)" },
   s1 = { pairs = true, seq = true, desc = "all ranks in pairs, then the Litany and Inner Focus sequences" },
   s2 = { pairs = true, seq = false, desc = "all ranks in pairs" },
   seq = { pairs = false, seq = true, desc = "Litany and Inner Focus sequences only" },
@@ -433,11 +462,13 @@ end
 
 ---------------------------------------------------------------- commands
 function LAB.Start(name)
-  local sc = SCRIPTS[name or "s1"]
-  if not sc then P("unknown script; use s1, s2 or seq") return end
+  local sc = SCRIPTS[name or "q"]
+  if not sc then P("unknown script; use q, s1, s2 or seq") return end
   if InCombatLockdown() then P("leave combat first") return end
   LAB.ScanSpells(); LAB.Rebuild()
-  LAB.run = { name = name or "s1", phase = sc.pairs and "pairs" or "seq", tasks = sc.pairs and PairTasks() or {}, seqList = sc.seq and Seq() or nil, pos = 1 }
+  local seqList = sc.quick and Quick() or (sc.seq and Seq() or nil)
+  LAB.run = { name = name or "q", phase = sc.pairs and "pairs" or "seq", tasks = sc.pairs and PairTasks() or {}, seqList = seqList, pos = 1 }
+  SaveTooltips()
   if LoggingCombat and not LoggingCombat() then LoggingCombat(true); P("combat logging on") end
   Build(); f:Show(); Bind(true)
   local me = DBL()
@@ -471,7 +502,7 @@ SlashCmdList.FOREVERPLANLAB = function(msg)
     arg = (arg or ""):upper()
     if arg == "" then P("set is " .. (me.set or "?")) return end
     me.set = arg; LAB.Rebuild(); P("gear set label: " .. arg .. string.format(" (+healing now %d)", GetSpellBonusHealing and GetSpellBonusHealing() or 0)); LAB.Refresh()
-  elseif cmd == "start" then LAB.Start(arg ~= "" and arg:lower() or "s1")
+  elseif cmd == "start" then LAB.Start(arg ~= "" and arg:lower() or "q")
   elseif cmd == "stop" then LAB.run = nil; Bind(false); P("script stopped; key freed; recording off."); LAB.Refresh()
   elseif cmd == "skip" then
     local r = LAB.run

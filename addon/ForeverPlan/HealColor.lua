@@ -2,6 +2,8 @@
 -- Forever hides health from addons, so this never reads it: Blizzard turns the hidden value into a colour
 -- (UnitHealthPercent with a colour curve, the same call VuhDo uses) and we paint VuhDo's frame with it.
 -- The colour layer takes no mouse input: hovering, clicks and mouseover macros go to VuhDo as before.
+-- 20 Dec: drawn as a 3 px border from three StatusBars fed the hidden missing health (UnitHealthMissing, incoming
+-- heals counted). The old colour-curve paths stay as fallbacks. /fpheal info shows "Mode: bars" when it works.
 --   green  = Greater Heal rank 1 fits     yellow = rank 2 fits     orange = rank 4 fits
 --   (no colour = nothing worth a Greater Heal: Prayer of Mending / Renew or leave it)
 -- Thresholds come from your own tooltips (they already include your +healing), times FIT, so a heal
@@ -22,6 +24,7 @@ local COL = {
   green  = { 0.20, 1.00, 0.20 },
 }
 local FILL, EDGE = 0.30, 0.95
+local BORDER = 3   -- px, the hidden-health colour border
 
 local function P(...) print("|cff66ccffFP heal colours:|r", ...) end
 local function Sec(v) return issecretvalue and issecretvalue(v) or false end
@@ -49,6 +52,7 @@ function HC.Thresholds()
   HC.need = { [1] = HC.heal[1] * FIT, [2] = HC.heal[2] * FIT, [4] = HC.heal[4] * FIT }
   HC.curves = {} -- rebuild per max health
   HC.abs, HC.redCv = nil, nil
+  HC.ver = (HC.ver or 0) + 1
 end
 
 ---------------------------------------------------------------- colour curve per max health
@@ -152,7 +156,27 @@ local function Overlay(btn)
     t:SetVertexColor(0, 0, 0, 0)
     reds[i] = t
   end
-  o = { f = f, fill = fill, edges = edges, reds = reds }
+  -- 20 Dec: step bars for the hidden missing health. A StatusBar takes a hidden number (VuhDo feeds its health bars
+  -- the same way); with a range one health point wide it is either empty or full, so it works as a switch:
+  -- full once the player misses at least that heal. Opaque borders, green < yellow < orange, the higher one on top.
+  local bars = {}
+  for i, nm in ipairs({ "green", "yellow", "orange" }) do
+    local c = COL[nm]
+    local set = {}
+    for k, pts in ipairs({ { "TOPLEFT", "TOPRIGHT", 0, BORDER }, { "BOTTOMLEFT", "BOTTOMRIGHT", 0, BORDER }, { "TOPLEFT", "BOTTOMLEFT", BORDER, 0 }, { "TOPRIGHT", "BOTTOMRIGHT", BORDER, 0 } }) do
+      local sb = CreateFrame("StatusBar", nil, f)
+      sb:SetPoint(pts[1], f, pts[1]); sb:SetPoint(pts[2], f, pts[2])
+      if pts[3] > 0 then sb:SetWidth(pts[3]) else sb:SetHeight(pts[4]) end
+      sb:SetFrameLevel(f:GetFrameLevel() + i)
+      sb:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
+      sb:SetStatusBarColor(c[1], c[2], c[3], 1)
+      if pts[3] > 0 then sb:SetOrientation("VERTICAL") end
+      sb:SetMinMaxValues(0, 1); sb:SetValue(0)
+      set[k] = sb
+    end
+    bars[i] = set
+  end
+  o = { f = f, fill = fill, edges = edges, reds = reds, bars = bars }
   made[btn] = o
   return o
 end
@@ -177,8 +201,14 @@ local function UpdateAll()
     local dead = UnitIsDeadOrGhost(unit)
     if Sec(dead) then dead = false end
     local cv = (on and not demo and not dead and maxHP and not Sec(maxHP) and maxHP > 0) and Curve(maxHP) or nil
+    -- (a hidden number can't be tested or compared, only passed on: keep a separate yes/no next to it)
+    local miss, hasMiss = nil, false
+    if on and not demo and not dead and UnitHealthMissing then
+      local okM, got, m = pcall(function() local v = UnitHealthMissing(unit, true); return type(v) == "number", v end)
+      if okM and got then miss, hasMiss = m, true; HC.mode = "bars" end
+    end
     local col, red
-    if on and not demo and not dead then
+    if on and not demo and not dead and not hasMiss then
       col = MissingColor(unit)
       if col then
         HC.mode = "missing"
@@ -193,7 +223,22 @@ local function UpdateAll()
       if btn and btn.IsShown and btn:IsShown() then
         local o = Overlay(btn)
         n = n + 1
-        if demo then
+        if o.ver ~= HC.ver then
+          o.ver = HC.ver
+          for i, r in ipairs({ 1, 2, 4 }) do
+            local need = math.floor(HC.need[r])
+            for _, sb in ipairs(o.bars[i]) do sb:SetMinMaxValues(need - 1, need) end
+          end
+        end
+        local showBars = hasMiss
+        for _, set in ipairs(o.bars) do
+          for _, sb in ipairs(set) do
+            if showBars then sb:SetValue(miss); sb:Show() else sb:Hide() end
+          end
+        end
+        if showBars then
+          Paint(o, 0, 0, 0, 0); PaintRed(o, nil); o.f:Show()
+        elseif demo then
           local c = COL[DEMO[(n - 1) % 4 + 1]]
           Paint(o, c[1], c[2], c[3], 1); PaintRed(o, nil); o.f:Show()
         elseif col and on then

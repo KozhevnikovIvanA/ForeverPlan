@@ -12,6 +12,10 @@ local LAB = {}
 ForeverPlan_Lab = LAB
 
 local function P(...) print("|cff66ccffFP Lab:|r", ...) end
+-- Forever hides some values from addons ("secret" values: your mana, maybe heal amounts). They can be shown but not
+-- compared or saved, so the Lab keeps only readable values and takes mana from the combat log file instead.
+local function Sec(v) return issecretvalue and issecretvalue(v) or false end
+local function Num(v) if v == nil or Sec(v) then return nil end return v end
 
 ---------------------------------------------------------------- storage
 local function Me() return (UnitName("player") or "?") .. "-" .. (GetRealmName() or "?") end
@@ -73,6 +77,7 @@ local function Cooldown(id)
     if C_Spell and C_Spell.GetSpellCooldown then
       local i = C_Spell.GetSpellCooldown(id); if i then s, d = i.startTime, i.duration end
     else s, d = GetSpellCooldown(id) end
+    if Sec(s) or Sec(d) then return 0 end
     if not s or s == 0 or not d or d <= 1.6 then return 0 end -- ignore the global cooldown
     return s + d - GetTime()
   end)
@@ -150,7 +155,8 @@ local function Buffs()
       local n, _, _, _, _, _, _, _, _, sid = UnitBuff("player", i); if not n then break end
       name, id = n, sid
     end
-    out[#out + 1] = id or name
+    local v = Num(id) or Num(name)
+    if v then out[#out + 1] = v end
   end
   return table.concat(out, ",")
 end
@@ -163,7 +169,7 @@ local function HasAura(name, debuff)
     else
       n = (debuff and UnitDebuff or UnitBuff)("player", i); if not n then return false end
     end
-    if n == name then return true end
+    if not Sec(n) and n == name then return true end
   end
   return false
 end
@@ -176,14 +182,13 @@ local function Bump(set, id, crit)
   c.n = c.n + 1
   if not crit then c.nc = c.nc + 1 end
 end
-local function Count(id) local c = count[DBL().set] and count[DBL().set][id]; return c and c.nc or 0, c and c.n or 0 end
+-- Progress counts casts (crits can't be told apart reliably in game); targets allow ~13% crits.
+local function Count(id) local c = count[DBL().set] and count[DBL().set][id]; return c and c.n or 0, c and c.n or 0 end
 
 function LAB.Rebuild()
   count = {}
   local me = DBL()
-  for _, h in ipairs(me.heals) do
-    if not h.p and h.self and h.sid and h.set then Bump(h.set, h.sid, h.crit) end
-  end
+  for _, c in ipairs(me.casts) do if c.sid and c.set then Bump(c.set, c.sid, false) end end
 end
 
 local function OnCastSucceeded(castGUID, sid)
@@ -193,16 +198,17 @@ local function OnCastSucceeded(castGUID, sid)
   local _, int = UnitStat("player", 4)
   local rec = {
     t = GetTime(), at = time(), srv = ServerHM(), sid = sid, name = SName(sid), lab = Label(sid),
-    set = me.set, step = LAB.stepTag, H = GetSpellBonusHealing and GetSpellBonusHealing() or nil,
-    D = GetSpellBonusDamage and GetSpellBonusDamage(2) or nil, crit = GetSpellCritChance and GetSpellCritChance(2) or nil,
-    spi = spi, int = int, cost = Cost(sid), m0 = castStart[castGUID] or lastMana, mS = UnitPower("player", 0),
-    mMax = UnitPowerMax("player", 0), buffs = Buffs(), prev = LAB.prevHealName,
+    set = me.set, step = LAB.stepTag, H = Num(GetSpellBonusHealing and GetSpellBonusHealing() or nil),
+    D = Num(GetSpellBonusDamage and GetSpellBonusDamage(2) or nil), crit = Num(GetSpellCritChance and GetSpellCritChance(2) or nil),
+    spi = Num(spi), int = Num(int), cost = Num(Cost(sid)), m0 = Num(castStart[castGUID] or lastMana), mS = Num(UnitPower("player", 0)),
+    mMax = Num(UnitPowerMax("player", 0)), buffs = Buffs(), prev = LAB.prevHealName,
   }
-  castStart[castGUID] = nil
+  if castGUID then castStart[castGUID] = nil end
   table.insert(me.casts, rec)
+  Bump(me.set, sid, false)
   local idx = #me.casts
-  C_Timer.After(0.25, function() rec.m1 = UnitPower("player", 0) end)
-  C_Timer.After(1.0, function() rec.m2 = UnitPower("player", 0) end)
+  C_Timer.After(0.25, function() rec.m1 = Num(UnitPower("player", 0)) end)
+  C_Timer.After(1.0, function() rec.m2 = Num(UnitPower("player", 0)) end)
   pending = { idx = idx, rec = rec, t = GetTime() }
   if LAB.byId[sid] then
     local nm = LAB.byId[sid].name
@@ -216,19 +222,19 @@ end
 
 local function OnCLEU()
   local _, ev, _, src, _, _, _, dst, dstName, _, _, sid, sname, _, a1, a2, a3, a4 = CombatLogGetCurrentEventInfo()
-  if not LAB.run or src ~= UnitGUID("player") then return end
+  if not LAB.run or Sec(src) or src ~= UnitGUID("player") then return end
   local me = DBL()
   if ev == "SPELL_HEAL" or ev == "SPELL_PERIODIC_HEAL" then
     local per = ev == "SPELL_PERIODIC_HEAL"
-    local h = { t = GetTime(), sid = (sid and sid ~= 0) and sid or nil, name = sname, amt = a1, over = a2, crit = a4 and true or nil,
-      self = dst == UnitGUID("player") or nil, p = per or nil, set = me.set }
-    if not per and pending and pending.rec.name == sname and GetTime() - pending.t < 1.0 then
+    local h = { t = GetTime(), sid = Num(sid), name = Num(sname), amt = Num(a1), over = Num(a2), crit = (not Sec(a4) and a4) and true or nil,
+      self = (not Sec(dst) and dst == UnitGUID("player")) or nil, p = per or nil, set = me.set }
+    if h.sid == 0 then h.sid = nil end
+    if not per and pending and h.name and pending.rec.name == h.name and GetTime() - pending.t < 1.0 then
       h.c = pending.idx; h.sid = h.sid or pending.rec.sid
     end
     table.insert(me.heals, h)
-    if not per and h.self and h.sid then Bump(me.set, h.sid, h.crit) end
   elseif ev == "SPELL_ENERGIZE" then
-    table.insert(me.gains, { t = GetTime(), sid = (sid and sid ~= 0) and sid or nil, name = sname, amt = a1, c = pending and pending.idx })
+    table.insert(me.gains, { t = GetTime(), sid = Num(sid), name = Num(sname), amt = Num(a1), c = pending and pending.idx })
   end
 end
 
@@ -239,12 +245,12 @@ end
 local function PairTasks()
   local t = {}
   local function addAll(name, need) for _, e in ipairs(LAB.ranks[name] or {}) do t[#t + 1] = { id = e.id, name = name, need = need } end end
-  addAll("Greater Heal", 20)
-  addAll("Heal", 20)
+  addAll("Greater Heal", 23)
+  addAll("Heal", 23)
   local fl = LAB.ranks["Flash Heal"] or {}
-  for i = math.max(1, #fl - 2), #fl do t[#t + 1] = { id = fl[i].id, name = "Flash Heal", need = 20 } end
-  local lh = Top("Lesser Heal"); if lh then t[#t + 1] = { id = lh, name = "Lesser Heal", need = 30 } end
-  for _, x in ipairs(t) do if x.name == "Heal" and LAB.byId[x.id].rank == 1 then x.need = 30 end end
+  for i = math.max(1, #fl - 2), #fl do t[#t + 1] = { id = fl[i].id, name = "Flash Heal", need = 23 } end
+  local lh = Top("Lesser Heal"); if lh then t[#t + 1] = { id = lh, name = "Lesser Heal", need = 34 } end
+  for _, x in ipairs(t) do if x.name == "Heal" and LAB.byId[x.id].rank == 1 then x.need = 34 end end
   return t
 end
 local function Seq()
@@ -304,7 +310,7 @@ function LAB.Next()
     local pick = (LAB.lastCastName == a.name) and b or a
     if not pick.id then pick = a end
     local nc, n = Count(pick.id)
-    local why = pick.need > 0 and string.format("%s: %d/%d non-crit", Label(pick.id), nc, pick.need) or (Label(pick.id) .. " (filler)")
+    local why = pick.need > 0 and string.format("%s: %d/%d casts", Label(pick.id), nc, pick.need) or (Label(pick.id) .. " (filler)")
     local partner = (pick == a) and b or a
     local pnc = Count(partner.id or 0)
     return pick.id, why .. string.format("   ·   pair: %s %d/%d", partner.id and Label(partner.id) or "-", pnc, partner.need or 0), "pairs"
@@ -405,19 +411,24 @@ function LAB.Refresh()
   txtCount:SetText(string.format("ranks done %d/%d%s   ·   %d casts recorded", done, total, seqTxt, #me.casts))
   if not id then SetBtn(nil, "Done"); txtGate:SetText(why or ""); return end
   if InCombatLockdown() then txtGate:SetText("|cffff5555In combat: the button keeps its last spell. Leave combat.|r"); return end
-  local mana, mx = UnitPower("player", 0), UnitPowerMax("player", 0)
-  local cost = Cost(id) or 0
+  local usable, noMana = true, false
+  pcall(function()
+    local u, n
+    if C_Spell and C_Spell.IsSpellUsable then u, n = C_Spell.IsSpellUsable(id) else u, n = IsUsableSpell(id) end
+    if not Sec(u) then usable = u and true or false end
+    if not Sec(n) then noMana = n and true or false end
+  end)
   local drinking = HasAura("Drink") or HasAura("Food") or HasAura("Refreshment")
   local gate
-  if drinking and mana < mx * 0.97 then gate = string.format("Drinking… %d%%  (the button waits until you're full)", math.floor(mana * 100 / mx))
-  elseif mana < cost then gate = string.format("Out of mana for %s (%d). Drink to full.", Label(id), cost)
+  if drinking then gate = "Drinking. When your mana bar is full, jump to stand up, then press."
+  elseif noMana then gate = string.format("Out of mana for %s. Drink to full.", Label(id))
   elseif LAB.byId[id] and LAB.byId[id].name == "Power Word: Shield" and HasAura("Weakened Soul", true) then gate = "Waiting for Weakened Soul to fade…"
   else
     local cd = Cooldown(id)
     if cd > 0.1 then gate = string.format("%s on cooldown: %.0f s", Label(id), cd) end
   end
   if gate then SetBtn(nil, "wait"); txtGate:SetText("|cffffaa00" .. gate .. "|r")
-  else SetBtn(id, "Cast " .. Label(id) .. " on yourself"); txtGate:SetText(string.format("|cff55ff55Press %s|r   (mana %d / %d)", bound or "the button", mana, mx)) end
+  else SetBtn(id, "Cast " .. Label(id) .. " on yourself"); txtGate:SetText(string.format("|cff55ff55Press %s|r", bound or "the button")) end
 end
 
 ---------------------------------------------------------------- commands
@@ -431,7 +442,7 @@ function LAB.Start(name)
   Build(); f:Show(); Bind(true)
   local me = DBL()
   me.sessions = me.sessions or {}
-  table.insert(me.sessions, { at = time(), srv = ServerHM(), script = LAB.run.name, set = me.set, H = GetSpellBonusHealing and GetSpellBonusHealing() or nil })
+  table.insert(me.sessions, { at = time(), srv = ServerHM(), script = LAB.run.name, set = me.set, H = Num(GetSpellBonusHealing and GetSpellBonusHealing() or nil) })
   P(string.format("script %s started (%s). Gear set %s. Press %s for every cast.", LAB.run.name, sc.desc, me.set, bound or "the button"))
   LAB.Refresh()
 end
@@ -495,12 +506,12 @@ ev:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
 ev:RegisterEvent("PLAYER_REGEN_ENABLED")
 ev:SetScript("OnEvent", function(_, e, unit, a2, a3)
   if e == "COMBAT_LOG_EVENT_UNFILTERED" then OnCLEU()
-  elseif e == "UNIT_POWER_FREQUENT" then if unit == "player" then lastMana = UnitPower("player", 0) end
-  elseif e == "UNIT_SPELLCAST_START" then if unit == "player" and a2 then castStart[a2] = UnitPower("player", 0) end
-  elseif e == "UNIT_SPELLCAST_SUCCEEDED" then if unit == "player" then OnCastSucceeded(a2, a3) end
+  elseif e == "UNIT_POWER_FREQUENT" then if unit == "player" then lastMana = Num(UnitPower("player", 0)) or 0 end
+  elseif e == "UNIT_SPELLCAST_START" then if unit == "player" and a2 and not Sec(a2) then castStart[a2] = Num(UnitPower("player", 0)) end
+  elseif e == "UNIT_SPELLCAST_SUCCEEDED" then if unit == "player" and not Sec(a3) then OnCastSucceeded(not Sec(a2) and a2 or nil, a3) end
   elseif e == "PLAYER_REGEN_ENABLED" then LAB.Refresh()
   elseif e == "PLAYER_LOGIN" then
-    lastMana = UnitPower("player", 0)
+    lastMana = Num(UnitPower("player", 0)) or 0
     LAB.ScanSpells(); LAB.Rebuild()
   end
 end)

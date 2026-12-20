@@ -8,6 +8,7 @@
 -- lights up only when about 90% of it would land. Incoming heals from others count (no double-healing).
 -- /fpheal            on/off          /fpheal demo   paint every frame in the four colours for 4 s
 -- /fpheal info       thresholds now  /fpheal red 30 set the emergency line in %
+-- /fpheal pom on|always|off   sound when Prayer of Mending is ready again (on = only in combat)
 local HC = {}
 ForeverPlan_HealColor = HC
 
@@ -161,6 +162,28 @@ ev:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
 ev:RegisterEvent("PLAYER_REGEN_ENABLED")
 ev:SetScript("OnEvent", function() HC.Thresholds() end)
 
+---------------------------------------------------------------- Prayer of Mending ready sound
+-- Your own casts are readable, so this times the 10 s cooldown from the moment you cast it (the cooldown value
+-- itself can be hidden in combat). Plays only in combat unless /fpheal pom always.
+local POM_CD = 10
+local pomTimer
+local function PomReady()
+  pomTimer = nil
+  local c = Cfg()
+  if c.pom == "off" then return end
+  if c.pom ~= "always" and not InCombatLockdown() then return end
+  PlaySound(SOUNDKIT and SOUNDKIT.ALARM_CLOCK_WARNING_3 or 12889, "Master")
+end
+local pe = CreateFrame("Frame")
+pe:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
+pe:SetScript("OnEvent", function(_, _, _, _, sid)
+  if Sec(sid) then return end
+  local n = C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(sid) or (GetSpellInfo and GetSpellInfo(sid))
+  if n ~= "Prayer of Mending" then return end
+  if pomTimer then pomTimer:Cancel() end
+  pomTimer = C_Timer.NewTimer(POM_CD, PomReady)
+end)
+
 SLASH_FOREVERPLANHEAL1 = "/fpheal"
 SlashCmdList.FOREVERPLANHEAL = function(msg)
   msg = (msg or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
@@ -168,11 +191,15 @@ SlashCmdList.FOREVERPLANHEAL = function(msg)
   if msg == "" then c.on = not c.on; P(c.on and "on" or "off")
   elseif msg == "demo" then HC.demoUntil = GetTime() + 4; P("demo: every frame in the four colours for 4 s")
   elseif msg:match("^red%s+%d+") then c.red = tonumber(msg:match("(%d+)")); HC.curves = {}; P("emergency line " .. c.red .. "% health")
+  elseif msg:match("^pom") then
+    local v = msg:match("^pom%s+(%a+)")
+    if v == "on" or v == "off" or v == "always" then c.pom = v end
+    P("Prayer of Mending ready sound: " .. (c.pom or "on") .. " (on = in combat, always, off)")
   elseif msg == "info" then
     HC.Thresholds()
     P(string.format("green from %d missing (GH r1 %d), yellow from %d (r2 %d), orange from %d (r4 %d), red under %d%% health. %s",
       HC.need[1], HC.heal[1], HC.need[2], HC.heal[2], HC.need[4], HC.heal[4], c.red or 35, c.on and "On." or "Off."))
-  else P("/fpheal (on/off), /fpheal demo, /fpheal info, /fpheal red <percent>") end
+  else P("/fpheal (on/off), /fpheal demo, /fpheal info, /fpheal red <percent>, /fpheal pom on|always|off") end
 end
 
 HC.Thresholds()

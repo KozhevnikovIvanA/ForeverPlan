@@ -3,7 +3,7 @@
 -- (UnitHealthPercent with a colour curve, the same call VuhDo uses) and we paint VuhDo's frame with it.
 -- The colour layer takes no mouse input: hovering, clicks and mouseover macros go to VuhDo as before.
 --   green  = Greater Heal rank 1 fits     yellow = rank 2 fits     orange = rank 4 fits
---   red    = below the emergency line (35% health by default): Flash Heal or Inner Focus + rank 4
+--   (no colour = nothing worth a Greater Heal: Prayer of Mending / Renew or leave it)
 -- Thresholds come from your own tooltips (they already include your +healing), times FIT, so a heal
 -- lights up only when about 90% of it would land. Incoming heals from others count (no double-healing).
 -- /fpheal            on/off          /fpheal demo   paint every frame in the four colours for 4 s
@@ -68,7 +68,7 @@ local function Curve(maxHP)
   local f2 = 1 - HC.need[2] / maxHP
   local f1 = 1 - HC.need[1] / maxHP
   -- bands in order; a band squeezed to zero width is dropped (the next one starts there)
-  local bands = { { 0, "red" }, { red, "orange" }, { f4, "yellow" }, { f2, "green" }, { f1, false } }
+  local bands = { { 0, "orange" }, { f4, "yellow" }, { f2, "green" }, { f1, false } }
   local pts, x = {}, -1
   for _, b in ipairs(bands) do
     local at = math.min(1, math.max(x, b[1]))
@@ -182,8 +182,7 @@ local function UpdateAll()
       col = MissingColor(unit)
       if col then
         HC.mode = "missing"
-        local rc = RedCurve()
-        if rc then local ok, c = pcall(UnitHealthPercent, unit, true, rc); if ok then red = c end end
+        -- (no red emergency border: the colour only names the heal)
       elseif cv then
         HC.mode = "max"
         local ok, c = pcall(UnitHealthPercent, unit, true, cv)

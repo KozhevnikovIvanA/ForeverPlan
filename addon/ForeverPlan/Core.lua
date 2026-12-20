@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.61.3"
+local VERSION = "0.62.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -3809,6 +3809,7 @@ local function RefreshWin(w)
   if w.key == "flips" and ns.FillFlipList then local ok, err = pcall(ns.FillFlipList, w); if not ok then d = { label = "-", text = "list error: " .. tostring(err) } end end
   if w.key == "rep" and ns.FillFavorList then local ok, err = pcall(ns.FillFavorList, w); if not ok then d = { label = "-", text = "list error: " .. tostring(err) } end end
   if w.key == "writs" and ns.FillWritList then local ok, err = pcall(ns.FillWritList, w); if not ok then d = { label = "-", text = "list error: " .. tostring(err) } end end
+  if w.key == "mix" and ns.FillMixList then local ok, err = pcall(ns.FillMixList, w); if not ok then d = { label = "-", text = "list error: " .. tostring(err) } end end
   if w.key == "build" and ns.FillBuildList then local ok, err = pcall(ns.FillBuildList, w); if not ok then d = { label = "-", text = "list error: " .. tostring(err) } end end
   if w.key == "watch" and ns.FillWatchList then local ok, err = pcall(ns.FillWatchList, w); if not ok then d = { label = "-", text = "list error: " .. tostring(err) } end end
   if w.key == "pats" and ns.FillPatList then local ok, err = pcall(ns.FillPatList, w); if not ok then d = { label = "-", text = "list error: " .. tostring(err) } end end
@@ -5549,11 +5550,19 @@ do
     x.unlearned = unlearned
     if r then
       local per = ((r.outMin or 1) + (r.outMax or r.outMin or 1)) / 2
+      -- 0.62.0: ingredients priced for the batch you would make (the Make box, else the suggested batch, else 1),
+      -- like the Builder. Before, always 20 crafts deep, so it disagreed with the Builder's 1-flask cost.
+      local want = math.floor(tonumber(ns.Sel().make[pid]) or 0)
+      if want <= 0 then want = (ns.prodSug and ns.prodSug[pid]) or 0 end
+      local nC = math.max(1, math.ceil(math.max(1, want) / per))
+      x.costN = nC
       local cost, ok = 0, true
       for j = 1, #(r.reag or {}), 2 do
         local id, k = r.reag[j], r.reag[j + 1]
-        local u = (R.vendorOK[id] and DB.vendor[id]) or LadderCost(id, 0, k * 20) or DB.vendor[id]
-        if DB.vendor[id] and u and DB.vendor[id] < u then u = DB.vendor[id] end
+        local lc = LadderCost(id, 0, k * nC)
+        local v = DB.vendor[id]
+        local u = lc or v
+        if v and u and v < u then u = v end   -- vendor items: the cheaper of vendor and AH (as the Builder does)
         if not u then ok = false; break end
         cost = cost + u * k
       end
@@ -5628,7 +5637,7 @@ do
             or (x.age and ("full scan %s ago"):format(x.age >= 3600 and ("%.1fh"):format(x.age / 3600) or (math.floor(x.age / 60) .. " min")) or "no data")
           GameTooltip:AddLine(("Cheapest other listing %s (%s); first price level with 5+ units %s; you would post at %s"):format(x.cheapest and money(x.cheapest) or "?", srcTxt, x.level and money(x.level) or "?", x.sell and money(x.sell) or "?"), 1, 1, 1, true)
           if x.stale then GameTooltip:AddLine("|cffff9933Old prices (grey with ?): the market has moved since. Searching refreshes them (auto every 3 min while this window and the AH are open).|r", 1, 1, 1, true) end
-          if x.cost then GameTooltip:AddLine(("Ingredients now %s per unit (cheapest 20 crafts' worth, vendor items at vendor price)"):format(money(math.floor(x.cost))), 0.9, 0.9, 0.9, true) end
+          if x.cost then GameTooltip:AddLine(("Ingredients now %s per unit, priced for %d craft%s (the Make box, else the suggested batch; cheapest listings for that many, vendor items at the cheaper of vendor and AH)"):format(money(math.floor(x.cost)), x.costN or 1, (x.costN or 1) == 1 and "" or "s"), 0.9, 0.9, 0.9, true) end
           if x.net then GameTooltip:AddLine(("After the 5%% cut: %s%s each (%d%%)"):format(x.net >= 0 and "+" or "-", money(math.floor(math.abs(x.net))), math.floor(x.pct * 100)), 0.9, 0.9, 0.9) end
           GameTooltip:AddLine(("Your sales, last 2h: %d%s (from sale mails; they arrive ~1h after the sale)"):format(x.sold2, x.avg2 and (" at about " .. money(x.avg2)) or ""), 0.9, 0.9, 0.9, true)
           GameTooltip:AddLine(("Market at this hour: %d-%d sold/h. The low number is certain (units bought out of listings that stayed up); the high one also counts whole listings that vanished, which includes cancels from undercut wars."):format(math.floor(x.mktlo or 0), math.floor(x.mkth or 0)), 0.9, 0.9, 0.9, true)
@@ -5678,6 +5687,7 @@ do
       r.tag:SetText(x.tag)
       r.relist:SetText(x.relist or "-")
       local sug = ns.SuggestMake(pid)
+      ns.prodSug = ns.prodSug or {}; ns.prodSug[pid] = sug
       r.sug:SetText(sug > 0 and ("|cff888888(" .. sug .. ")|r") or "")
       if not r.box:HasFocus() then r.box:SetText(tostring(ns.Sel().make[pid] or 0)) end
       r.bg:SetColorTexture(x.col[1], x.col[2], x.col[3], x.col[4])
@@ -8340,9 +8350,10 @@ do
   BB.MIX_STEP = 0          -- 0.61.1: no price drop per flask by default (/fp mix <gold> <step%> to add one)
   BB.MIX_GAP = 10           -- most made minus fewest made, among kinds still worth making
   BB.MIX_DEP = 250                   -- 1-hour flask deposit (refunded on sale, lost when it doesn't sell)
-  function BB.MixIds()
+  BB.LiveAge, BB.LIVE_AGE, BB.S = LiveAge, LIVE_AGE, S
+  function BB.MixIds(list)
     local makers, ids, seen = BB.Makers(), {}, {}
-    for _, out in ipairs(BB.MIX) do
+    for _, out in ipairs(list or BB.MIX) do
       local mk = makers[out]
       if mk then
         if not seen[out] then seen[out] = true; ids[#ids + 1] = out end
@@ -8351,8 +8362,13 @@ do
     end
     return ids
   end
-  function BB.Mix(budget, step)
+  -- 0.62.0 opts (Flask mix window): ids = flasks to consider (default BB.MIX); max[id] = cap in flasks;
+  -- minProfit = smallest profit per flask worth making (copper); gap = balance rule (0 = off);
+  -- fixed[id] = exact counts to price instead of optimising (one craft of each kind in turn, budget and losses ignored)
+  function BB.Mix(budget, step, opts)
+    opts = opts or {}
     step = step or BB.MIX_STEP
+    local list, fixed, maxQ, minP = opts.ids or BB.MIX, opts.fixed, opts.max or {}, opts.minProfit
     local makers = BB.Makers()
     local pools, prods, missing = {}, {}, {}
     local function Pool(id)
@@ -8402,7 +8418,7 @@ do
       end
       return cash, cash + val
     end
-    for _, out in ipairs(BB.MIX) do
+    for _, out in ipairs(list) do
       local mk = makers[out]
       if not mk then missing[#missing + 1] = ItemName(out)
       else
@@ -8415,36 +8431,43 @@ do
     end
     -- 0.61.2: balance rule: the most made of one kind may be at most BB.MIX_GAP above the fewest made (every kind you
     -- know that has a price). So when one kind stops paying, the others stop at most GAP flasks above it.
-    local gap = BB.MIX_GAP
+    local gap = opts.gap or BB.MIX_GAP
+    if gap <= 0 then gap = math.huge end
     local spent, guard = 0, 0
-    while guard < 500 do
+    while guard < 2000 do
       guard = guard + 1
       local cands, minN = {}, nil
       for _, pr in ipairs(prods) do
-        if pr.sell then
+        local per = pr.mk.per
+        local capped
+        if fixed then capped = pr.n >= (fixed[pr.id] or 0)
+        else capped = maxQ[pr.id] and pr.n + per > maxQ[pr.id]; if capped then pr.stop = "max" end end
+        if not capped and (pr.sell or fixed) then
           local cash, full = 0, 0
           for i = 1, #pr.mk.reag, 2 do
             local c, f = Take(pools[pr.mk.reag[i]], pr.mk.reag[i + 1], false)
             if not c then cash = nil; break end
             cash, full = cash + c, full + f
           end
-          if cash and spent + cash <= budget then
-            local per = pr.mk.per
-            local price = pr.sell * math.max(0.5, 1 - step * (pr.stock + pr.n))
+          if cash and (fixed or spent + cash <= budget) then
+            local price = (pr.sell or 0) * math.max(0.5, 1 - step * (pr.stock + pr.n))
             local profit = (price * CUT - BB.MIX_DEP) * per - full
-            if profit > 0 then cands[#cands + 1] = { pr = pr, cash = cash, full = full, profit = profit, price = price }
+            if fixed or (profit > 0 and (not minP or profit >= minP * per)) then cands[#cands + 1] = { pr = pr, cash = cash, full = full, profit = profit, price = price }
             else pr.stop = "loss" end
-          elseif cash then pr.stop = "budget" end
+          elseif cash then pr.stop = "budget"
+          else pr.stop = "noprice" end
           if not minN or pr.n < minN then minN = pr.n end
         end
       end
       local best
       for _, c in ipairs(cands) do
         local per = c.pr.mk.per
-        if c.pr.n + per - minN <= gap and (not best or c.profit / per > best.profit / best.pr.mk.per) then best = c end
+        if fixed then
+          if not best or c.pr.n < best.pr.n then best = c end
+        elseif c.pr.n + per - minN <= gap and (not best or c.profit / per > best.profit / best.pr.mk.per) then best = c end
       end
       if not best then
-        for _, c in ipairs(cands) do c.pr.stop = "gap" end
+        if not fixed then for _, c in ipairs(cands) do c.pr.stop = "gap" end end
         break
       end
       best.pr.stop = nil
@@ -8459,7 +8482,8 @@ do
     table.sort(herbs, function(a, b) return a.cash > b.cash end)
     local profit = 0
     for _, pr in ipairs(prods) do profit = profit + pr.profit end
-    return { budget = budget, step = step, spent = spent, profit = profit, prods = prods, herbs = herbs, pools = pools, missing = missing, t = time() }
+    return { budget = budget, step = step, spent = spent, profit = profit, prods = prods, herbs = herbs, pools = pools, missing = missing, t = time(),
+             gap = gap, fixed = fixed and true or nil }
   end
   function BB.MixSummary(m)
     local G = function(c) return money(math.floor(c)) end
@@ -8478,7 +8502,7 @@ do
       for _, pr in ipairs(m.prods) do
         local nm = ItemName(pr.id):gsub("^Flask of ", "")
         if pr.stop == "loss" then why[#why + 1] = nm .. ": next one would lose money"
-        elseif pr.stop == "gap" then why[#why + 1] = nm .. (": held by the %d-flask rule"):format(BB.MIX_GAP)
+        elseif pr.stop == "gap" then why[#why + 1] = nm .. (": held by the %d-flask rule"):format(m.gap or BB.MIX_GAP)
         elseif pr.stop == "budget" then why[#why + 1] = nm .. ": next one doesn't fit the budget" end
       end
       if #why > 0 then l2 = l2 .. "\n|cffffd100Stopped|r " .. G(m.budget - m.spent) .. " short: " .. table.concat(why, "; ") end
@@ -8807,6 +8831,420 @@ do
   end)
   w.refreshBtn = fb
   f:HookScript("OnShow", function() e:SetText(tostring(BB.Qty())) end)
+end
+
+---------------------------------------------------------------- 0.62.0 Flask mix window: pick flasks, set limits, one press for the best mix, then tweak
+-- /fp mix (or the launcher's Mix button). Tick the flasks that take part and set the limits on the top row:
+--   Budget g       gold to spend (herbs in your bags are used first and cost no cash)
+--   Min profit g   smallest profit per flask worth making (0 = any profit)
+--   Balance        most made minus fewest made among the ticked kinds (0 = off)
+--   Drop %         sell price lowered this much per flask of a kind you already hold, list or plan
+--   Max            per flask: never more than this many (empty = no cap)
+-- Optimise = the Builder's greedy mix (one flask at a time to the kind with the most profit on that next flask; shared
+-- herbs walk the live listings, so each kind makes the others' herbs dearer). Then change any count with - / + or by
+-- typing: every number re-prices those exact counts. "Next" = profit of one more of that kind on top of the counts.
+-- The big button hands the counts to the Builder: buy phase, mailbox, craft phase.
+do
+  local BB = ns.BB
+  local MX = {}
+  ns.MX = MX
+  table.insert(ORDER, "mix")
+  WIN_NAME.mix = "Flask mix"
+  DEFAULT_POS.mix = { "CENTER", "CENTER", 0, -40 }
+  local function C()
+    DB.mixw = DB.mixw or {}
+    local c = DB.mixw
+    c.sel, c.max, c.qty, c.extra, c.manual = c.sel or {}, c.max or {}, c.qty or {}, c.extra or {}, c.manual or {}
+    if not c.v then
+      c.v = 1
+      for _, id in ipairs(BB.MIX) do c.sel[id] = true end
+      c.budget = (DB.bb and tonumber(DB.bb.mixG)) or 1000
+      c.minP, c.gap, c.step = 0, BB.MIX_GAP, 0
+    end
+    return c
+  end
+  MX.C = C
+  function MX.Ids()
+    local c, out, seen = C(), {}, {}
+    for _, id in ipairs(BB.MIX) do if not seen[id] then seen[id] = true; out[#out + 1] = id end end
+    for _, id in ipairs(c.extra) do if not seen[id] then seen[id] = true; out[#out + 1] = id end end
+    return out
+  end
+  function MX.Sel()
+    local c, out = C(), {}
+    for _, id in ipairs(MX.Ids()) do if c.sel[id] then out[#out + 1] = id end end
+    return out
+  end
+  local function Opts(fixed)
+    local c = C()
+    local mx = {}
+    for id, v in pairs(c.max) do if tonumber(v) and v > 0 then mx[id] = v end end
+    return { ids = MX.Sel(), max = mx, minProfit = (c.minP or 0) > 0 and c.minP or nil, gap = c.gap or 0, fixed = fixed }
+  end
+  local function Run(fixed)
+    local c = C()
+    return pcall(BB.Mix, (c.budget or 0) * 10000, (c.step or 0) / 100, Opts(fixed))
+  end
+  -- the counts you have now, priced (cached for 2 s: the window refreshes often)
+  function MX.Eval()
+    local c = C()
+    local fixed, key = {}, {}
+    for _, id in ipairs(MX.Sel()) do
+      fixed[id] = math.max(0, math.floor(tonumber(c.qty[id]) or 0)); key[#key + 1] = id .. "=" .. fixed[id]
+    end
+    key = table.concat(key, ",") .. "|" .. (c.budget or 0) .. "|" .. (c.step or 0)
+    local cc = MX.cache
+    if cc and cc.key == key and GetTime() - cc.t < 2 then return cc.m, cc.nxt end
+    local ok, m = Run(fixed)
+    if not ok then return nil, nil, m end
+    -- "Next": profit of one more flask of each kind on top of these counts
+    local nxt = {}
+    local makers = BB.Makers()
+    for _, id in ipairs(MX.Sel()) do
+      local mk = makers[id]
+      if mk then
+        local f2 = {}
+        for k, v in pairs(fixed) do f2[k] = v end
+        f2[id] = (f2[id] or 0) + mk.per
+        local ok2, m2 = Run(f2)
+        if ok2 and m2 then
+          local d
+          for _, pr in ipairs(m2.prods) do if pr.id == id then d = pr end end
+          local before
+          for _, pr in ipairs(m.prods) do if pr.id == id then before = pr end end
+          -- the other kinds' profit moves too (shared herbs): count the whole change
+          if d and before and d.n > before.n then nxt[id] = { profit = (m2.profit - m.profit) / mk.per, cash = (m2.spent - m.spent) / mk.per } end
+        end
+      end
+    end
+    MX.cache = { key = key, t = GetTime(), m = m, nxt = nxt }
+    return m, nxt
+  end
+  local function Stale(force)
+    local stale = {}
+    for _, id in ipairs(BB.MixIds(MX.Sel())) do
+      local a = BB.LiveAge(id)
+      if force or not a or a >= BB.LIVE_AGE then stale[#stale + 1] = id end
+    end
+    return stale
+  end
+  local function Check(go, force)
+    local stale = Stale(force)
+    if #stale > 0 and ns.ahOpen then
+      if ns.pc then P("a price check is already running") return end
+      P(("mix: checking %d live prices first..."):format(#stale))
+      ns.PriceCheck(function() MX.cache = nil; go() end, stale, "mix", force and 0 or nil)
+    else
+      if #stale > 0 then P("|cffff8800mix: AH closed, using the last prices seen|r") end
+      MX.cache = nil; go()
+    end
+  end
+  function MX.Optimise()
+    Check(function()
+      local c = C()
+      local ok, m = Run(nil)
+      if not ok then P("|cffff5555mix error:|r " .. tostring(m)) return end
+      for _, id in ipairs(MX.Ids()) do c.qty[id] = 0 end
+      for _, pr in ipairs(m.prods) do c.qty[pr.id] = pr.n end
+      c.manual, c.stop = {}, {}
+      for _, pr in ipairs(m.prods) do c.stop[pr.id] = pr.stop end
+      MX.cache = nil
+      P(BB.MixSummary(m))
+      Log(("mix window: optimise budget %dg, minP %d, gap %s, step %s -> %s"):format(c.budget or 0, c.minP or 0, tostring(c.gap), tostring(c.step),
+        table.concat((function() local t = {} for _, pr in ipairs(m.prods) do t[#t + 1] = pr.id .. "x" .. pr.n end return t end)(), " ")))
+      ns.Refresh()
+    end)
+  end
+  function MX.Reprice() Check(function() ns.Refresh() end, true) end
+  function MX.Start()
+    local st = BB.S()
+    if st.phase ~= "price" then P("mix: the Builder is in the middle of a batch: finish it or press Reset there first"); ns.ShowWin("build", true); ns.Refresh() return end
+    local m = MX.Eval()
+    if not m or m.spent <= 0 then
+      local any = false
+      for _, pr in ipairs((m and m.prods) or {}) do if pr.n > 0 then any = true end end
+      if not any then P("mix: no flasks to make: set some counts or press Optimise") return end
+    end
+    st.mix = m; BB.cur = nil
+    BB.StartMix(m)
+    ns.ShowWin("build", true); ns.Refresh()
+  end
+
+  local G = function(c) return money(math.floor(math.abs(c or 0) + 0.5)) end
+  local function Signed(c) if not c then return "-" end return (c >= 0 and "|cff66ff66+" or "|cffff5555-") .. G(c) .. "|r" end
+  local WHY = { loss = "next loses / below min", gap = "held by balance", budget = "budget spent", max = "at your max", noprice = "no herb price" }
+  MX.COLS = {
+    { k = "name", x = 42, w = 150, h = "Flask" },
+    { k = "sell", x = 194, w = 64, j = "RIGHT", h = "Sells at" },
+    { k = "cost", x = 260, w = 64, j = "RIGHT", h = "Cost each" },
+    { k = "each", x = 326, w = 64, j = "RIGHT", h = "Profit each" },
+    { k = "next", x = 392, w = 64, j = "RIGHT", h = "Next +1" },
+    { k = "mkt", x = 458, w = 46, j = "RIGHT", h = "Mkt/day" },
+    { k = "maxh", x = 510, w = 40, h = "Max" },
+    { k = "qtyh", x = 560, w = 80, h = "Make" },
+    { k = "tot", x = 646, w = 72, j = "RIGHT", h = "Profit" },
+    { k = "why", x = 724, w = 120, h = "" },
+  }
+  MX.HCOLS = {
+    { k = "name", x = 42, w = 150, h = "Herb / reagent" },
+    { k = "need", x = 194, w = 44, j = "RIGHT", h = "Need" },
+    { k = "bag", x = 240, w = 44, j = "RIGHT", h = "Bags" },
+    { k = "buy", x = 286, w = 44, j = "RIGHT", h = "Buy" },
+    { k = "cash", x = 332, w = 72, j = "RIGHT", h = "Cash" },
+    { k = "avg", x = 406, w = 64, j = "RIGHT", h = "Average" },
+    { k = "upto", x = 472, w = 64, j = "RIGHT", h = "Up to" },
+    { k = "src", x = 544, w = 200, h = "Price" },
+  }
+  local w = MakeWin("mix", function(st) return MX.Decide(st) end, "ForeverPlanMixButton")
+  local f = w.f
+  f:SetSize(860, 420)
+  if f.SetBackdropColor then f:SetBackdropColor(0.03, 0.05, 0.08, 0.9) end
+  f:Hide()   -- new window: closed until you open it from the bar or with /fp mix
+  w.skipBtn:Hide()
+  w.doBtn:SetSize(330, 22)
+  local function Txt(t, x, y, font, parent)
+    local l = (parent or f):CreateFontString(nil, "OVERLAY", font or "GameFontNormalSmall"); l:SetPoint("TOPLEFT", x, y); l:SetText(t); return l
+  end
+  local function Box(x, y, wd, get, set, numeric)
+    local b = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
+    b:SetSize(wd, 18); b:SetPoint("TOPLEFT", x, y); b:SetAutoFocus(false)
+    if numeric and b.SetNumeric then b:SetNumeric(true) end
+    local function commit() local v = tonumber(b:GetText()); if v then set(v) end; b:SetText(get()); MX.cache = nil; ns.Refresh() end
+    b:SetScript("OnEnterPressed", function(self) commit(); self:ClearFocus() end)
+    b:SetScript("OnEditFocusLost", commit)
+    b:SetScript("OnEscapePressed", function(self) self:SetText(get()); self:ClearFocus() end)
+    b.reset = function() if not b:HasFocus() then b:SetText(get()) end end
+    return b
+  end
+  local function Btn(x, y, wd, label, tip, fn)
+    local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    b:SetSize(wd, 20); b:SetPoint("TOPLEFT", x, y); b:SetText(label)
+    b:SetScript("OnClick", fn)
+    if tip then
+      b:SetScript("OnEnter", function(self) GameTooltip:SetOwner(self, "ANCHOR_BOTTOM"); GameTooltip:AddLine(label, 1, 0.82, 0); GameTooltip:AddLine(tip, 1, 1, 1, true); GameTooltip:Show() end)
+      b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+    return b
+  end
+  -- top row: the limits
+  local Y = -24
+  local boxes = {}
+  Txt("Budget g", 10, Y - 4)
+  boxes[#boxes + 1] = Box(62, Y, 48, function() return tostring(C().budget or 0) end, function(v) C().budget = math.max(0, math.floor(v)) end, true)
+  Txt("Min profit g", 118, Y - 4)
+  boxes[#boxes + 1] = Box(190, Y, 38, function() return ("%g"):format((C().minP or 0) / 10000) end, function(v) C().minP = math.max(0, math.floor(v * 10000 + 0.5)) end)
+  Txt("Balance", 236, Y - 4)
+  boxes[#boxes + 1] = Box(284, Y, 28, function() return tostring(C().gap or 0) end, function(v) C().gap = math.max(0, math.floor(v)) end, true)
+  Txt("Drop %", 320, Y - 4)
+  boxes[#boxes + 1] = Box(362, Y, 30, function() return ("%g"):format(C().step or 0) end, function(v) C().step = math.max(0, math.min(20, v)) end)
+  Btn(402, Y + 1, 82, "Optimise", "Fill the counts with the best mix for these limits. Checks live prices first (AH open).", function() MX.Optimise() end)
+  Btn(488, Y + 1, 70, "Re-price", "Search every flask and herb in the mix again now, then re-price your counts.", function() MX.Reprice() end)
+  Btn(562, Y + 1, 50, "Clear", "Set every count to 0.", function() local c = C(); for _, id in ipairs(MX.Ids()) do c.qty[id] = 0 end; c.stop = {}; MX.cache = nil; ns.Refresh() end)
+  Txt("Add item ID", 626, Y - 4)
+  local addB = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
+  addB:SetSize(58, 18); addB:SetPoint("TOPLEFT", 700, Y); addB:SetAutoFocus(false)
+  if addB.SetNumeric then addB:SetNumeric(true) end
+  local function add()
+    local id = tonumber(addB:GetText()); addB:SetText(""); addB:ClearFocus()
+    if not id then return end
+    local c = C()
+    for _, x in ipairs(MX.Ids()) do if x == id then c.sel[id] = true; ns.Refresh() return end end
+    c.extra[#c.extra + 1] = id; c.sel[id] = true
+    if not BB.Makers()[id] then P(("mix: %s added, but you don't know its recipe on this character: it can't be planned"):format(ItemName(id))) end
+    MX.cache = nil; ns.Refresh()
+  end
+  addB:SetScript("OnEnterPressed", add)
+  addB:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  Btn(762, Y + 1, 22, "+", "Add a crafted item to the mix by its item ID (right-click its name to take it off again).", add)
+  w.boxes = boxes
+  -- column heads
+  for _, c in ipairs(MX.COLS) do
+    local h = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    h:SetPoint("TOPLEFT", 6 + c.x, -50); h:SetWidth(c.w); h:SetJustifyH(c.j or "LEFT"); h:SetText(c.h)
+  end
+  local TOP = -64
+  w.rows, w.hrows = {}, {}
+  local function FRow(i)
+    local r = w.rows[i]
+    if r then return r end
+    r = CreateFrame("Frame", nil, f)
+    r:SetSize(840, 22); r:SetPoint("TOPLEFT", 6, TOP - (i - 1) * 23); r:EnableMouse(true)
+    r.bg = r:CreateTexture(nil, "BACKGROUND"); r.bg:SetAllPoints()
+    r.cb = CreateFrame("CheckButton", nil, r, "UICheckButtonTemplate"); r.cb:SetSize(20, 20); r.cb:SetPoint("LEFT", 0, 0)
+    r.cb:SetScript("OnClick", function(self) if r.id then C().sel[r.id] = self:GetChecked() and true or false; MX.cache = nil; ns.Refresh() end end)
+    r.icon = r:CreateTexture(nil, "ARTWORK"); r.icon:SetSize(18, 18); r.icon:SetPoint("LEFT", 22, 0)
+    for _, c in ipairs(MX.COLS) do
+      if c.k ~= "maxh" and c.k ~= "qtyh" then
+        local fs = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        fs:SetPoint("LEFT", c.x, 0); fs:SetWidth(c.w); fs:SetJustifyH(c.j or "LEFT"); NoWrap(fs); r[c.k] = fs
+      end
+    end
+    local function box(x, wd, onv)
+      local b = CreateFrame("EditBox", nil, r, "InputBoxTemplate")
+      b:SetSize(wd, 18); b:SetPoint("LEFT", x + 4, 0); b:SetAutoFocus(false)
+      if b.SetNumeric then b:SetNumeric(true) end
+      if b.SetMaxLetters then b:SetMaxLetters(4) end
+      local function commit() if r.id then onv(math.max(0, math.floor(tonumber(b:GetText()) or 0))); MX.cache = nil; ns.Refresh() end end
+      b:SetScript("OnEnterPressed", function(self) commit(); self:ClearFocus() end)
+      b:SetScript("OnEditFocusLost", commit)
+      b:SetScript("OnEscapePressed", function(self) self:ClearFocus(); ns.Refresh() end)
+      return b
+    end
+    r.maxB = box(506, 32, function(v) C().max[r.id] = v > 0 and v or nil end)
+    local function step(d)
+      if not r.id then return end
+      local c = C(); local mk = BB.Makers()[r.id]; local per = mk and mk.per or 1
+      local k = IsShiftKeyDown() and 5 or 1
+      c.qty[r.id] = math.max(0, (tonumber(c.qty[r.id]) or 0) + d * per * k); c.manual[r.id] = true
+      MX.cache = nil; ns.Refresh()
+    end
+    r.minus = CreateFrame("Button", nil, r, "UIPanelButtonTemplate"); r.minus:SetSize(20, 18); r.minus:SetPoint("LEFT", 556, 0); r.minus:SetText("-")
+    r.minus:SetScript("OnClick", function() step(-1) end)
+    r.qtyB = box(574, 34, function(v) C().qty[r.id] = v; C().manual[r.id] = true end)
+    r.plus = CreateFrame("Button", nil, r, "UIPanelButtonTemplate"); r.plus:SetSize(20, 18); r.plus:SetPoint("LEFT", 616, 0); r.plus:SetText("+")
+    r.plus:SetScript("OnClick", function() step(1) end)
+    r:SetScript("OnMouseUp", function(self, btn)
+      if btn ~= "RightButton" or not self.id then return end
+      local c = C()
+      for k, x in ipairs(c.extra) do if x == self.id then table.remove(c.extra, k); c.sel[x] = nil; c.qty[x] = nil; MX.cache = nil; ns.Refresh() return end end
+    end)
+    r:SetScript("OnEnter", function(self)
+      if not self.id then return end
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetItemByID(self.id); GameTooltip:AddLine(" ")
+      local x = self.x or {}
+      if x.sell then GameTooltip:AddLine(("Sells at %s (%s), %s after the 5%% cut and the %s deposit you lose if it doesn't sell"):format(G(x.sell), BB.SrcText(x.src), G(x.sell * 0.95 - BB.MIX_DEP), G(BB.MIX_DEP)), 1, 1, 1, true) end
+      if x.n and x.n > 0 then GameTooltip:AddLine(("%d planned: cost %s each (herbs from bags valued at the cheapest listing), cash %s"):format(x.n, G(x.cost / x.n), G(x.cash)), 0.9, 0.9, 0.9, true) end
+      if x.next then GameTooltip:AddLine(("One more: %s profit for the whole mix (shared herbs make the other flasks dearer too), %s cash"):format(Signed(x.next.profit), G(x.next.cash)), 0.9, 0.9, 0.9, true) end
+      if x.stock and x.stock > 0 then GameTooltip:AddLine(("You hold %d (bags + listed)"):format(x.stock), 0.8, 0.8, 0.8) end
+      if x.why then GameTooltip:AddLine("Optimise stopped here: " .. x.why, 1, 0.82, 0, true) end
+      GameTooltip:AddLine("Shift-click - / + for 5 at a time.", 0.6, 0.6, 0.6)
+      for _, y in ipairs(C().extra) do if y == self.id then GameTooltip:AddLine("Right-click: take it off the list.", 0.6, 0.6, 0.6) end end
+      GameTooltip:Show()
+    end)
+    r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    w.rows[i] = r
+    return r
+  end
+  local hhead = {}
+  for _, c in ipairs(MX.HCOLS) do
+    local h = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    h:SetWidth(c.w); h:SetJustifyH(c.j or "LEFT"); h:SetText(c.h); hhead[#hhead + 1] = { fs = h, c = c }
+  end
+  local function HRow(i)
+    local r = w.hrows[i]
+    if r then return r end
+    r = CreateFrame("Frame", nil, f); r:SetSize(840, 17); r:EnableMouse(true)
+    r.bg = r:CreateTexture(nil, "BACKGROUND"); r.bg:SetAllPoints()
+    r.icon = r:CreateTexture(nil, "ARTWORK"); r.icon:SetSize(15, 15); r.icon:SetPoint("LEFT", 22, 0)
+    for _, c in ipairs(MX.HCOLS) do
+      local fs = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      fs:SetPoint("LEFT", c.x, 0); fs:SetWidth(c.w); fs:SetJustifyH(c.j or "LEFT"); NoWrap(fs); r[c.k] = fs
+    end
+    r:SetScript("OnEnter", function(self) if self.id then GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetItemByID(self.id); GameTooltip:Show() end end)
+    r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    w.hrows[i] = r
+    return r
+  end
+  local sum = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  sum:SetPoint("BOTTOMLEFT", 8, 34); sum:SetPoint("RIGHT", -8, 0); sum:SetHeight(44); sum:SetJustifyH("LEFT"); sum:SetJustifyV("TOP")
+  w.body:Hide()
+  w.sum = sum
+
+  function ns.FillMixList(w2)
+    local c = C()
+    for _, b in ipairs(w2.boxes) do b.reset() end
+    local m, nxt, err = MX.Eval()
+    if not m then w2.sum:SetText("|cffff5555mix error:|r " .. tostring(err)); return end
+    local byId = {}
+    for _, pr in ipairs(m.prods) do byId[pr.id] = pr end
+    local makers = BB.Makers()
+    local ids = MX.Ids()
+    local flasks = 0
+    for i, id in ipairs(ids) do
+      local r = FRow(i)
+      r.id = id
+      local pr = byId[id]
+      local on = c.sel[id] and true or false
+      local mk = makers[id]
+      r.cb:SetChecked(on)
+      r.icon:SetTexture(Icon(id))
+      r.name:SetText((on and "" or "|cff888888") .. ItemName(id) .. (on and "" or "|r"))
+      local x = { n = pr and pr.n or 0 }
+      if pr then
+        x.sell, x.src, x.cost, x.cash, x.stock = pr.sell, pr.src, pr.cost, pr.cash, pr.stock
+      else
+        x.sell, x.src = BB.AH(id)
+      end
+      x.next = nxt and nxt[id]
+      local st = c.stop and c.stop[id]
+      x.why = (not c.manual[id]) and st and WHY[st] or nil
+      r.x = x
+      r.sell:SetText(x.sell and G(x.sell) .. (x.src ~= "live" and "|cffff8800*|r" or "") or "-")
+      r.cost:SetText((x.n > 0) and G(x.cost / x.n) or "-")
+      r.each:SetText((x.n > 0) and Signed(pr.profit / x.n) or "-")
+      r.next:SetText(on and x.next and Signed(x.next.profit) or "-")
+      local mkd = Mkt(id)
+      r.mkt:SetText(mkd and mkd.v and tostring(math.floor(mkd.v)) or "-")
+      if not r.maxB:HasFocus() then r.maxB:SetText(c.max[id] and tostring(c.max[id]) or "") end
+      if not r.qtyB:HasFocus() then r.qtyB:SetText(tostring(math.floor(tonumber(c.qty[id]) or 0))) end
+      r.tot:SetText((x.n > 0) and Signed(pr.profit) or "-")
+      local why = not mk and "|cffff9933not learned|r" or (not x.sell and "|cffff5555no price|r") or (c.manual[id] and "|cff88ccffyour count|r") or (x.why and ("|cff888888" .. x.why .. "|r")) or ""
+      r.why:SetText(why)
+      local en = on and mk
+      for _, b in ipairs({ r.minus, r.plus }) do if en then b:Enable() else b:Disable() end end
+      if en then r.qtyB:Enable(); r.maxB:Enable() else r.qtyB:Disable(); r.maxB:Disable() end
+      local good = x.n > 0 and pr.profit > 0
+      r.bg:SetColorTexture(good and 0.1 or 0, good and 0.25 or 0, good and 0.1 or 0, (good and 0.25) or (i % 2 == 0 and 0.15 or 0))
+      r:Show()
+      if on then flasks = flasks + x.n end
+    end
+    for j = #ids + 1, #w2.rows do w2.rows[j]:Hide(); w2.rows[j].id = nil end
+    -- herbs for these counts
+    local hy = TOP - #ids * 23 - 10
+    for _, h in ipairs(hhead) do h.fs:ClearAllPoints(); h.fs:SetPoint("TOPLEFT", 6 + h.c.x, hy) end
+    local shortN = {}
+    for i, pl in ipairs(m.herbs) do
+      local r = HRow(i)
+      r.id = pl.id
+      r:ClearAllPoints(); r:SetPoint("TOPLEFT", 6, hy - 14 - (i - 1) * 18)
+      r.icon:SetTexture(Icon(pl.id))
+      r.name:SetText(ItemName(pl.id))
+      r.need:SetText(tostring(pl.need)); r.bag:SetText(tostring(pl.bag0)); r.buy:SetText(pl.buy > 0 and tostring(pl.buy) or "|cff888888-|r")
+      r.cash:SetText(pl.buy > 0 and G(pl.cash) or "")
+      r.avg:SetText(pl.buy > 0 and G(pl.cash / pl.buy) or "")
+      r.upto:SetText(pl.buy > 0 and G(pl.last or pl.ref) or "")
+      local src = pl.vendor and "vendor" or pl.src == "live" and "live listings" or (pl.src == "seen" and "|cffff8800last seen (not live)|r") or (pl.src == "old" and "|cffff8800old market file|r") or ("|cffff5555" .. tostring(pl.src) .. "|r")
+      if (pl.short or 0) > 0 then src = src .. (" |cffff5555only %d listed|r"):format(pl.buy - pl.short); shortN[#shortN + 1] = ItemName(pl.id) end
+      r.src:SetText(src)
+      r.bg:SetColorTexture(0, 0, 0, i % 2 == 0 and 0.15 or 0)
+      r:Show()
+    end
+    for j = #m.herbs + 1, #w2.hrows do w2.hrows[j]:Hide() end
+    local hEnd = hy - 14 - #m.herbs * 18
+    f:SetHeight(math.max(260, -hEnd + 112))
+    -- summary
+    local over = m.spent - (c.budget or 0) * 10000
+    local l1 = ("|cffffd100%d flasks|r   Cash %s of %s%s   |cffffd100Expected profit|r %s after the 5%% cut and the deposit, at today's cheapest listing"):format(
+      flasks, G(m.spent), G((c.budget or 0) * 10000), over > 0 and (" |cffff5555(over by " .. G(over) .. ")|r") or "", Signed(m.profit))
+    local l2 = "Herbs in your bags are used first (no cash; valued at the cheapest listing in the cost)."
+    if #shortN > 0 then l2 = "|cffff5555Not enough listed:|r " .. table.concat(shortN, ", ") .. " (the rest priced at the last listing). " .. l2 end
+    if #m.missing > 0 then l2 = l2 .. "  |cffff9933Not learned:|r " .. table.concat(m.missing, ", ") end
+    local oldest
+    for _, id in ipairs(BB.MixIds(MX.Sel())) do local a = BB.LiveAge(id); if not a then oldest = nil; break end; oldest = math.max(oldest or 0, a) end
+    local l3 = (oldest and oldest < BB.LIVE_AGE) and ("|cff66ff66Prices live (oldest %ds)|r"):format(math.floor(oldest)) or "|cffff9933Some prices are not live (* / orange): press Re-price with the AH open|r"
+    w2.sum:SetText(l1 .. "\n" .. l2 .. "\n" .. l3)
+  end
+  function MX.Decide()
+    if ns.pc and ns.pc.tag == "mix" then return { label = "(searching)", text = ("Searching %d/%d..."):format(ns.pc.i, #ns.pc.ids) } end
+    local st = BB.S()
+    if st.phase ~= "price" then return { label = "Builder busy: open it", text = "", run = function() ns.ShowWin("build", true); ns.Refresh() end } end
+    local m = MX.Eval()
+    local n, cash = 0, 0
+    for _, pr in ipairs((m and m.prods) or {}) do n = n + pr.n end
+    if m then cash = m.spent end
+    if n == 0 then return { label = "Optimise", text = "", run = function() MX.Optimise() end } end
+    return { label = ("Start buy phase: %d flasks (%s)"):format(n, G(cash)), text = "", run = function() MX.Start() end }
+  end
 end
 
 ---------------------------------------------------------------- Watch (0.40): raid-ingredient watchlist, buy only at or below your limit
@@ -12568,7 +13006,7 @@ end
 -- Bright = open, grey = closed. /fp bar shows or hides the bar itself.
 do
   local SHORT = { plan = "Work", proj = "Project", sweep = "Deals", rep = "Rep", herbs = "Herbs", prod = "Products",
-                  writs = "Writs", flips = "Flips", gear = "Gear", repost = "Repost", trade = "Trade", favplan = "Favor", pats = "Patterns", build = "Builder", watch = "Watch", meter = "Meter" }
+                  writs = "Writs", flips = "Flips", gear = "Gear", repost = "Repost", trade = "Trade", favplan = "Favor", pats = "Patterns", build = "Builder", mix = "Mix", watch = "Watch", meter = "Meter" }
   -- 0.59.0: windows taken off the bar (still reachable with /fp commands)
   local OFF = { plan = true, sweep = true, rep = true, herbs = true, writs = true, flips = true, pats = true }
   local bar = CreateFrame("Frame", "ForeverPlanLauncher", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
@@ -13374,6 +13812,8 @@ SlashCmdList.FOREVERPLAN = function(msg)
   elseif msg == "autocrate off" then DB.ui.autoCrate = false; P("crate auto hand-in off")
   elseif msg == "autocrate on" then DB.ui.autoCrate = nil; P("crate auto hand-in on")
   elseif msg == "bar" then ns.ToggleBar()
+  elseif msg == "mix" or msg == "flasks" then
+    ns.ShowWin("mix", true); ns.Refresh()
   elseif msg:match("^mix ") then
     local g, st = msg:match("^mix (%d+)%s*([%d%.]*)")
     if not g then P("usage: /fp mix <gold> [step %]   e.g. /fp mix 800   or /fp mix 800 1 (sell price -1% per flask of a kind)") return end

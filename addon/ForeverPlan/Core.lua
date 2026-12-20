@@ -7192,16 +7192,19 @@ function ForeverPlan_TradeNext() ns.Press("trade") end
 do
   local VD = {}
   ns.VD = VD
-  function VD.Mode() return (DB and DB.ui and DB.ui.vuhdo) or "auto" end
+  -- 0.61.5: default "manual" (ForeverPlan leaves VuhDo alone): calling /vd hide from addon code is now blocked by the
+  -- game ("ForeverPlan has been blocked from an action...") on every reload. /fp vuhdo auto brings the old switch back.
+  function VD.Mode() return (DB and DB.ui and DB.ui.vuhdo) or "manual" end
   function VD.Want()
     local m = VD.Mode()
-    if m == "on" then return true elseif m == "off" then return false end
+    if m == "on" then return true elseif m == "off" then return false elseif m == "manual" then return nil end
     local inInst, t = IsInInstance()
     return (inInst and (t == "party" or t == "raid")) and true or false
   end
   function VD.Apply()
     if not (DB and VUHDO_CONFIG and SlashCmdList and SlashCmdList.VUHDO) then return end
     local want = VD.Want()
+    if want == nil then return end
     if (VUHDO_CONFIG.SHOW_PANELS and true or false) == want then return end
     if InCombatLockdown() then VD.pending = true return end
     VD.pending = nil
@@ -7215,9 +7218,9 @@ do
     C_Timer.After(e == "PLAYER_ENTERING_WORLD" and 3 or 0.5, function() pcall(VD.Apply) end)
   end)
   function VD.Command(arg)
-    if arg == "on" or arg == "off" or arg == "auto" then DB.ui.vuhdo = arg end
+    if arg == "on" or arg == "off" or arg == "auto" or arg == "manual" then DB.ui.vuhdo = arg end
     if not (SlashCmdList and SlashCmdList.VUHDO) then P("VuhDo isn't loaded (enable it on the character screen's AddOns list)") return end
-    P(("VuhDo: %s (%s)"):format(VD.Mode(), VD.Mode() == "auto" and "shown in dungeons and raids only" or "forced"))
+    P(("VuhDo: %s (%s)"):format(VD.Mode(), VD.Mode() == "auto" and "shown in dungeons and raids only" or VD.Mode() == "manual" and "ForeverPlan doesn't touch it" or "forced"))
     pcall(VD.Apply)
   end
 end

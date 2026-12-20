@@ -1,6 +1,6 @@
 -- Keys.lua: the Holy keybind layout from "Evan's priest keybind layout", as three stacked rows you can read at once:
 -- plain row on the main bar, Shift row on the bottom-left bar, Ctrl row on the bottom-right bar, one column per key
--- (Q E R F G T Z X C V 1 2). 3 4 5 and Mouse 5 sit on the right bar. Each button is a small "FPK" macro: friendly
+-- (1 2 3 4 Q E R F T G Z X). C V 5 and Mouse 5 sit on the right bar. Each button is a small "FPK" macro: friendly
 -- spells go to the frame under your mouse, else your target, else you; harmful ones to the enemy under your mouse,
 -- else your target. Alt stays free for VuhDo.
 -- /fpkeys apply   macros, buttons and key bindings (old buttons are moved to hidden bar 6, nothing deleted)
@@ -16,28 +16,32 @@ local GH1, GH2, GH4 = "Greater Heal(Rank 1)", "Greater Heal(Rank 2)", "Greater H
 -- (61-72), Ctrl row = bottom-right bar (49-60). Shift+Q is bound to the button above Q, Ctrl+Q to the one above that.
 -- A layer is { kind, what }: h friendly (mouseover > target > you), d dead friend, x harmful, p plain, u /use an item.
 local COLS = {
+  { key = "1", n = { "h", GH1 }, s = { "h", "Dispel Magic" }, c = { "h", "Power Word: Fortitude" } },
+  { key = "2", n = { "h", GH2 }, s = { "h", "Abolish Disease" }, c = { "h", "Divine Spirit" } },
+  { key = "3", n = { "h", GH4 }, s = { "h", GH4, focus = true }, c = { "h", "Shadow Protection" } },
+  { key = "4", n = { "h", "Flash Heal" }, s = { "u", "Major Mana Potion" }, c = { "u", "Major Healthstone" } },
   { key = "Q", n = { "h", "Prayer of Mending" }, s = { "h", "Power Word: Shield" }, c = { "h", "Fear Ward" } },
-  { key = "E", n = { "h", GH2 }, s = { "h", GH4 }, c = { "h", GH1 } },
-  { key = "R", n = { "h", "Renew" }, s = { "h", "Flash Heal" }, c = { "h", "Dispel Magic" } },
-  { key = "F", n = { "p", "Prayer of Healing" }, s = { "p", "Prayer of Healing", focus = true }, c = { "h", "Abolish Disease" } },
-  { key = "G", n = { "h", GH4, focus = true }, s = { "p", "Holy Nova" }, c = { "p", "Inner Focus" } },
+  { key = "E", n = { "h", "Renew" }, s = { "p", "Holy Nova" }, c = { "p", "Inner Fire" } },
+  { key = "R", n = { "p", "Prayer of Healing" }, s = { "p", "Prayer of Healing", focus = true }, c = { "h", "Prayer of Fortitude" } },
+  { key = "F", n = { "p", "Fade" }, s = { "p", "Psychic Scream" }, c = { "h", "Prayer of Spirit" } },
   { key = "T", n = { "x", "Shadow Word: Pain" }, s = { "x", "Shoot" }, c = { "x", "Smite" } },
-  { key = "Z", n = { "p", "Fade" }, s = { "p", "Psychic Scream" }, c = { "x", "Shackle Undead" } },
-  { key = "X", n = { "u", "Major Mana Potion" }, s = { "u", "Major Healthstone" }, c = { "u", "Demonic Rune" } },
-  { key = "C", n = { "u", "13" }, s = { "u", "14" } },
-  { key = "V", n = { "h", "Power Word: Fortitude" }, s = { "h", "Divine Spirit" }, c = { "h", "Shadow Protection" } },
-  { key = "1", n = { "d", "Resurrection" }, s = { "h", "Prayer of Fortitude" }, c = { "h", "Prayer of Spirit" } },
-  { key = "2", n = { "h", "Levitate" }, s = { "p", "Inner Fire" }, c = { "h", "Prayer of Shadow Protection" } },
+  { key = "G", n = { "d", "Resurrection" }, s = { "h", "Levitate" }, c = { "x", "Mind Soothe" } },
+  { key = "Z", n = { "u", "13" }, s = { "u", "14" }, c = { "p", "Will to Survive" } },
+  { key = "X", n = { "u", "Demonic Rune" }, s = { "x", "Shackle Undead" }, c = { "x", "Mind Control" } },
 }
--- single buttons on the right bar (slots 25-31): keys with no real Shift/Ctrl family
+-- out-of-combat buttons on the right bar (slots 25-34)
+local MOUNT = "#showtooltip\n/dismount [mounted]\n/run if not IsMounted() then C_MountJournal.SummonByID(0) end"
 local SIDE = {
-  { key = "3", name = "3", slot = 25, body = "#showtooltip\n/dismount [mounted]\n/run if not IsMounted() then C_MountJournal.SummonByID(0) end" },
-  { key = "SHIFT-3", name = "s3", slot = 26, l = { "x", "Holy Fire" } },
-  { key = "4", name = "4", slot = 27, l = { "u", "Enriched Manna Biscuit" } },
-  { key = "SHIFT-4", name = "s4", slot = 28, l = { "u", "Conjured Crystal Water" } },
-  { key = "5", name = "5", slot = 29, l = { "u", "Hearthstone" } },
-  { key = "BUTTON5", name = "M5", slot = 30, l = { "h", "Prayer of Mending" } },
-  { key = "SHIFT-BUTTON5", name = "sM5", slot = 31, l = { "h", "Power Word: Shield" } },
+  { key = "C", name = "C", slot = 25, body = MOUNT },
+  { key = "SHIFT-C", name = "sC", slot = 26, l = { "x", "Holy Fire" } },
+  { key = "CTRL-C", name = "cC", slot = 27, l = { "h", "Prayer of Shadow Protection" } },
+  { key = "V", name = "V", slot = 28, l = { "u", "Enriched Manna Biscuit" } },
+  { key = "SHIFT-V", name = "sV", slot = 29, l = { "u", "Conjured Crystal Water" } },
+  { key = "CTRL-V", name = "cV", slot = 30, l = { "p", "Perception" } },
+  { key = "5", name = "5", slot = 31, l = { "u", "Hearthstone" } },
+  { key = "CTRL-5", name = "c5", slot = 32, l = { "p", "Feedback" } },
+  { key = "BUTTON5", name = "M5", slot = 33, l = { "h", "Prayer of Mending" } },
+  { key = "SHIFT-BUTTON5", name = "sM5", slot = 34, l = { "h", "Power Word: Shield" } },
 }
 local ROWS = { { layer = "n", base = 0, cmd = "ACTIONBUTTON", mod = "", tag = "" },
   { layer = "s", base = 60, cmd = "MULTIACTIONBAR1BUTTON", mod = "SHIFT-", tag = "s" },
@@ -133,12 +137,14 @@ function K.Apply()
   end
   for _, b in ipairs(plan) do Bind(b.bind, b.cmd) end
   -- leftovers from the one-macro-per-key version and old second keys: free them
-  for _, k in ipairs({ "6", "7", "8", "9", "0", "-", "=", "CTRL-3", "CTRL-4", "CTRL-5", "SHIFT-5", "CTRL-BUTTON5" }) do
+  local mine = {}
+  for _, b in ipairs(plan) do mine[b.bind] = true end
+  for _, k in ipairs({ "6", "7", "8", "9", "0", "-", "=", "SHIFT-5", "CTRL-BUTTON5", "SHIFT-1", "SHIFT-2", "SHIFT-6" }) do
     local a = GetBindingAction(k)
-    if a and (a:match("^ACTIONBUTTON") or a:match("^MULTIACTIONBAR")) then Bind(k, nil) end
+    if not mine[k] and a and (a:match("^ACTIONBUTTON") or a:match("^MULTIACTIONBAR")) then Bind(k, nil) end
   end
   SaveBindings(GetCurrentBindingSet())
-  P(string.format("three-row layout on (%d new macros). Plain row = main bar, Shift row above it, Ctrl row above that; 3 4 5 and Mouse 5 on the right bar. Your old buttons are on hidden bar 6 (Edit Mode to show it). /fpkeys undo puts everything back.", made))
+  P(string.format("three-row layout on (%d new macros). Columns 1 2 3 4 Q E R F T G Z X: plain row = main bar, Shift row above it, Ctrl row above that; C V 5 and Mouse 5 on the right bar. Your old buttons are on hidden bar 6 (Edit Mode to show it). /fpkeys undo puts everything back.", made))
   if #skipped > 0 then P("no free hidden slot, left as they were: slots " .. table.concat(skipped, ", ")) end
 end
 

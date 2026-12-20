@@ -12,4 +12,5 @@ Flips.lua
 Gear.lua
 Core.lua
 Gather.lua
+Lab.lua
 GatherGear.lua

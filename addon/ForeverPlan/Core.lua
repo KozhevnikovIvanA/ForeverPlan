@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.62.0"
+local VERSION = "0.62.1"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -8174,7 +8174,12 @@ do
     local steps = {}
     local ids = {}
     for id in pairs(p.buy) do ids[#ids + 1] = id end
-    table.sort(ids, function(a, b) return ItemName(a) < ItemName(b) end)
+    -- 0.62.1: vials last (herbs first, they move), then by name
+    table.sort(ids, function(a, b)
+      local va, vb = BB.IsVial(a), BB.IsVial(b)
+      if va ~= vb then return vb end
+      return ItemName(a) < ItemName(b)
+    end)
     for _, id in ipairs(ids) do
       steps[#steps + 1] = { type = "buy", itemID = id, target = (p.init[id] or 0) + p.buy[id], maxUnit = p.maxU[id], fast = true }
     end
@@ -8523,14 +8528,22 @@ do
     end
     return rows
   end
+  -- 0.62.1: buy order = AH herbs first (most cash first), then vials on the AH, then vendor items
+  function BB.IsVial(id) local n = ItemName(id) or ""; return n:find("Vial", 1, true) ~= nil end
   function BB.StartMix(m)
     local steps = {}
-    for _, pl in ipairs(m.herbs) do
-      if pl.buy > 0 then
-        if pl.vendor then steps[#steps + 1] = { type = "vendor", itemID = pl.id, target = pl.bag0 + pl.buy, where = Where(pl.id) }
-        else steps[#steps + 1] = { type = "buy", itemID = pl.id, target = pl.bag0 + pl.buy, maxUnit = math.ceil((pl.last or pl.ref) * 1.03) + 1, fast = true } end
+    local function pass(want)
+      for _, pl in ipairs(m.herbs) do
+        if pl.buy > 0 then
+          local kind = pl.vendor and 3 or (BB.IsVial(pl.id) and 2 or 1)
+          if kind == want then
+            if pl.vendor then steps[#steps + 1] = { type = "vendor", itemID = pl.id, target = pl.bag0 + pl.buy, where = Where(pl.id) }
+            else steps[#steps + 1] = { type = "buy", itemID = pl.id, target = pl.bag0 + pl.buy, maxUnit = math.ceil((pl.last or pl.ref) * 1.03) + 1, fast = true } end
+          end
+        end
       end
     end
+    pass(1); pass(2); pass(3)
     local cs = { { type = "note", text = "Mailbox: collect what you bought (AH purchases arrive by mail). Then press." } }
     for _, pr in ipairs(m.prods) do
       if pr.n > 0 then cs[#cs + 1] = { type = "craft", prof = pr.mk.prof, recipeID = pr.mk.rid, itemID = pr.id, name = pr.mk.name, qty = pr.n } end

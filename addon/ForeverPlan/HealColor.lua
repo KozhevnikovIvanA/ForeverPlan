@@ -1,0 +1,178 @@
+-- HealColor.lua: colours each VuhDo frame by the heal that fits the health that player is missing.
+-- Forever hides health from addons, so this never reads it: Blizzard turns the hidden value into a colour
+-- (UnitHealthPercent with a colour curve, the same call VuhDo uses) and we paint VuhDo's frame with it.
+-- The colour layer takes no mouse input: hovering, clicks and mouseover macros go to VuhDo as before.
+--   green  = Greater Heal rank 1 fits     yellow = rank 2 fits     orange = rank 4 fits
+--   red    = below the emergency line (35% health by default): Flash Heal or Inner Focus + rank 4
+-- Thresholds come from your own tooltips (they already include your +healing), times FIT, so a heal
+-- lights up only when about 90% of it would land. Incoming heals from others count (no double-healing).
+-- /fpheal            on/off          /fpheal demo   paint every frame in the four colours for 4 s
+-- /fpheal info       thresholds now  /fpheal red 30 set the emergency line in %
+local HC = {}
+ForeverPlan_HealColor = HC
+
+local FIT = 0.9
+local GH = { [1] = 2060, [2] = 10963, [4] = 10965 }
+local DEFAULT = { [1] = 1540, [2] = 1940, [4] = 2720 }
+local COL = {
+  red    = { 1.00, 0.10, 0.10 },
+  orange = { 1.00, 0.55, 0.00 },
+  yellow = { 1.00, 0.95, 0.10 },
+  green  = { 0.20, 1.00, 0.20 },
+}
+local FILL, EDGE = 0.30, 0.95
+
+local function P(...) print("|cff66ccffFP heal colours:|r", ...) end
+local function Sec(v) return issecretvalue and issecretvalue(v) or false end
+local function Cfg()
+  ForeverPlanDB = ForeverPlanDB or {}
+  local c = ForeverPlanDB.healColor or { on = true, red = 35 }
+  ForeverPlanDB.healColor = c
+  return c
+end
+
+---------------------------------------------------------------- thresholds from tooltips
+HC.heal = {}
+local function TooltipMid(id)
+  local ok, d = pcall(function()
+    return (C_Spell and C_Spell.GetSpellDescription and C_Spell.GetSpellDescription(id)) or (GetSpellDescription and GetSpellDescription(id))
+  end)
+  if not ok or not d or Sec(d) then return nil end
+  local a, b = d:match("for ([%d,]+) to ([%d,]+)")
+  if not a then return nil end
+  a, b = tonumber((a:gsub(",", ""))), tonumber((b:gsub(",", "")))
+  if a and b then return (a + b) / 2 end
+end
+function HC.Thresholds()
+  for r, id in pairs(GH) do HC.heal[r] = TooltipMid(id) or HC.heal[r] or DEFAULT[r] end
+  HC.need = { [1] = HC.heal[1] * FIT, [2] = HC.heal[2] * FIT, [4] = HC.heal[4] * FIT }
+  HC.curves = {} -- rebuild per max health
+end
+
+---------------------------------------------------------------- colour curve per max health
+-- Step curve over health fraction (with incoming heals): below red line = red; then orange until
+-- rank 4's threshold, yellow until rank 2's, green until rank 1's, then clear.
+HC.curves = {}
+local function C(name, a) local c = COL[name]; return CreateColor(c[1], c[2], c[3], a) end
+local function Curve(maxHP)
+  local key = math.floor(maxHP / 50)
+  local cv = HC.curves[key]
+  if cv then return cv end
+  if not (C_CurveUtil and C_CurveUtil.CreateColorCurve and Enum and Enum.LuaCurveType) then return nil end
+  cv = C_CurveUtil.CreateColorCurve()
+  cv:SetType(Enum.LuaCurveType.Step)
+  local red = (Cfg().red or 35) / 100
+  local f4 = 1 - HC.need[4] / maxHP
+  local f2 = 1 - HC.need[2] / maxHP
+  local f1 = 1 - HC.need[1] / maxHP
+  -- bands in order; a band squeezed to zero width is dropped (the next one starts there)
+  local bands = { { 0, "red" }, { red, "orange" }, { f4, "yellow" }, { f2, "green" }, { f1, false } }
+  local pts, x = {}, -1
+  for _, b in ipairs(bands) do
+    local at = math.min(1, math.max(x, b[1]))
+    if #pts > 0 and at <= pts[#pts][1] then pts[#pts] = { pts[#pts][1], b[2] } else pts[#pts + 1] = { at, b[2] } end
+    x = at
+  end
+  for _, pt in ipairs(pts) do cv:AddPoint(pt[1], pt[2] and C(pt[2], 1) or CreateColor(0, 0, 0, 0)) end
+  if pts[#pts][1] < 1 then cv:AddPoint(1, CreateColor(0, 0, 0, 0)) end
+  HC.curves[key] = cv
+  return cv
+end
+
+---------------------------------------------------------------- overlays on VuhDo buttons
+local made = setmetatable({}, { __mode = "k" })
+local function Overlay(btn)
+  local o = made[btn]
+  if o then return o end
+  local anchor = btn
+  pcall(function() if VUHDO_getHealthBar then anchor = VUHDO_getHealthBar(btn, 1) or btn end end)
+  local f = CreateFrame("Frame", nil, btn)
+  f:SetAllPoints(anchor)
+  f:SetFrameLevel((anchor:GetFrameLevel() or btn:GetFrameLevel()) + 2)
+  f:EnableMouse(false)
+  local fill = f:CreateTexture(nil, "ARTWORK")
+  fill:SetAllPoints(f); fill:SetColorTexture(1, 1, 1, 1); fill:SetAlpha(FILL)
+  local edges = {}
+  for i, pts in ipairs({ { "TOPLEFT", "TOPRIGHT", 0, 2 }, { "BOTTOMLEFT", "BOTTOMRIGHT", 0, 2 }, { "TOPLEFT", "BOTTOMLEFT", 2, 0 }, { "TOPRIGHT", "BOTTOMRIGHT", 2, 0 } }) do
+    local t = f:CreateTexture(nil, "OVERLAY")
+    t:SetColorTexture(1, 1, 1, 1); t:SetAlpha(EDGE)
+    t:SetPoint(pts[1], f, pts[1]); t:SetPoint(pts[2], f, pts[2])
+    if pts[3] > 0 then t:SetWidth(pts[3]) else t:SetHeight(pts[4]) end
+    edges[i] = t
+  end
+  o = { f = f, fill = fill, edges = edges }
+  made[btn] = o
+  return o
+end
+local function Paint(o, r, g, b, a)
+  o.fill:SetVertexColor(r, g, b, a)
+  for _, t in ipairs(o.edges) do t:SetVertexColor(r, g, b, a) end
+end
+
+HC.demoUntil = 0
+local DEMO = { "green", "yellow", "orange", "red" }
+local function UpdateAll()
+  local ub = _G.VUHDO_UNIT_BUTTONS
+  if not ub then return end
+  local on = Cfg().on
+  local demo = GetTime() < HC.demoUntil
+  local n = 0
+  for unit, list in pairs(ub) do
+    local maxHP = UnitHealthMax(unit)
+    local dead = UnitIsDeadOrGhost(unit)
+    if Sec(dead) then dead = false end
+    local cv = (on and not demo and not dead and maxHP and not Sec(maxHP) and maxHP > 0) and Curve(maxHP) or nil
+    local col
+    if cv then
+      local ok, c = pcall(UnitHealthPercent, unit, true, cv)
+      if ok then col = c end
+    end
+    for _, btn in ipairs(list) do
+      if btn and btn.IsShown and btn:IsShown() then
+        local o = Overlay(btn)
+        n = n + 1
+        if demo then
+          local c = COL[DEMO[(n - 1) % 4 + 1]]
+          Paint(o, c[1], c[2], c[3], 1); o.f:Show()
+        elseif col and on then
+          Paint(o, col.r, col.g, col.b, col.a); o.f:Show()
+        else
+          o.f:Hide()
+        end
+      end
+    end
+  end
+  for btn, o in pairs(made) do if not (btn.IsShown and btn:IsShown()) then o.f:Hide() end end
+end
+
+local acc = 0
+local ticker = CreateFrame("Frame")
+ticker:SetScript("OnUpdate", function(_, el)
+  acc = acc + el
+  if acc < 0.1 then return end
+  acc = 0
+  local ok, err = pcall(UpdateAll)
+  if not ok and not HC.warned then HC.warned = true; P("error: " .. tostring(err)) end
+end)
+
+local ev = CreateFrame("Frame")
+ev:RegisterEvent("PLAYER_LOGIN")
+ev:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
+ev:RegisterEvent("PLAYER_REGEN_ENABLED")
+ev:SetScript("OnEvent", function() HC.Thresholds() end)
+
+SLASH_FOREVERPLANHEAL1 = "/fpheal"
+SlashCmdList.FOREVERPLANHEAL = function(msg)
+  msg = (msg or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+  local c = Cfg()
+  if msg == "" then c.on = not c.on; P(c.on and "on" or "off")
+  elseif msg == "demo" then HC.demoUntil = GetTime() + 4; P("demo: every frame in the four colours for 4 s")
+  elseif msg:match("^red%s+%d+") then c.red = tonumber(msg:match("(%d+)")); HC.curves = {}; P("emergency line " .. c.red .. "% health")
+  elseif msg == "info" then
+    HC.Thresholds()
+    P(string.format("green from %d missing (GH r1 %d), yellow from %d (r2 %d), orange from %d (r4 %d), red under %d%% health. %s",
+      HC.need[1], HC.heal[1], HC.need[2], HC.heal[2], HC.need[4], HC.heal[4], c.red or 35, c.on and "On." or "Off."))
+  else P("/fpheal (on/off), /fpheal demo, /fpheal info, /fpheal red <percent>") end
+end
+
+HC.Thresholds()

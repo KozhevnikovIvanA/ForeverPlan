@@ -13,4 +13,5 @@ Gear.lua
 Core.lua
 Gather.lua
 Lab.lua
+HealColor.lua
 GatherGear.lua

@@ -533,7 +533,8 @@ ev:RegisterEvent("PLAYER_LOGIN")
 ev:RegisterEvent("UNIT_SPELLCAST_START")
 ev:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
 ev:RegisterEvent("UNIT_POWER_FREQUENT")
-ev:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
+-- no COMBAT_LOG_EVENT_UNFILTERED: Forever forbids addons from registering it (that raised the "blocked" popup);
+-- heals and Litany refunds come from the combat log file instead.
 ev:RegisterEvent("PLAYER_REGEN_ENABLED")
 ev:SetScript("OnEvent", function(_, e, unit, a2, a3)
   if e == "COMBAT_LOG_EVENT_UNFILTERED" then OnCLEU()

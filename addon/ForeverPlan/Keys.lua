@@ -47,26 +47,31 @@ local SIDE = {
   { key = "SHIFT-BUTTON5", name = "sM5", slot = 34, l = { "h", "Power Word: Shield" } },
 }
 -- Shadow layout (BG and dps), same keys and rows, no rotation macros: one spell per key.
+-- k = friendly heal that drops Shadowform first, kp = the same for a plain spell (Holy Nova).
 -- Extra kinds: a = any unit (mouseover > target), k = friendly heal that drops Shadowform first, f = /cast !spell
 -- (never toggles off: Shadowform, Shoot). Plain spells (p) are placed straight on the bar, no macro needed.
+-- Plain row = the spec's main buttons (damage here, heals in Holy). Shift and Ctrl rows = the shared tools, on the
+-- same keys as Holy (Dispel, Abolish, potions, Shield, Psychic Scream, wand, Levitate, trinkets, Shackle, buffs,
+-- Healthstone, Fear Ward). Differences from Holy there: Shift+3 Flash Heal and Shift+E Renew (the heals move up a
+-- row), Shift+R Inner Focus, Ctrl+2 Shadowform, Ctrl+F Shadow Power, Ctrl+T Holy Nova, Ctrl+G Resurrection,
+-- Ctrl+X Major Healing Potion (Mind Control moves to G).
 local SH_COLS = {
-  { key = "1", n = { "x", "Mind Blast" }, s = { "k", "Flash Heal" }, c = { "h", "Power Word: Fortitude" } },
-  { key = "2", n = { "x", "Mind Flay" }, s = { "k", "Renew" }, c = { "p", "Inner Fire" } },
-  { key = "3", n = { "x", "Shadow Word: Pain" }, s = { "k", "Prayer of Mending" }, c = { "h", "Shadow Protection" } },
-  { key = "4", n = { "x", "Devouring Plague" }, s = { "u", "Major Healing Potion" }, c = { "u", "Major Healthstone" } },
-  { key = "Q", n = { "x", "Shadow Word: Death" }, s = { "a", "Dispel Magic" }, c = { "h", "Fear Ward" } },
-  { key = "E", n = { "x", "Vampiric Embrace" }, s = { "h", "Abolish Disease" }, c = { "x", "Mind Control" } },
-  { key = "R", n = { "h", "Power Word: Shield" }, s = { "p", "Fade" }, c = { "h", "Levitate" } },
-  { key = "F", n = { "p", "Psychic Scream" }, s = { "f", "Shadowform" }, c = { "x", "Shackle Undead" } },
-  { key = "T", n = { "x", "Silence" }, s = { "f", "Shoot" }, c = { "p", "Inner Focus" } },
-  { key = "G", n = { "x", "Mana Burn" }, s = { "p", "Shadow Power" }, c = { "d", "Resurrection" } },
-  { key = "Z", n = { "u", "13" }, s = { "p", "Will to Survive" }, c = { "u", "Demonic Rune" } },
-  { key = "X", n = { "u", "14" }, s = { "u", "Major Mana Potion" }, c = { "h", "Prayer of Fortitude" } },
+  { key = "1", n = { "x", "Mind Blast" }, s = { "a", "Dispel Magic" }, c = { "h", "Power Word: Fortitude" } },
+  { key = "2", n = { "x", "Mind Flay" }, s = { "h", "Abolish Disease" }, c = { "f", "Shadowform" } },
+  { key = "3", n = { "x", "Shadow Word: Pain" }, s = { "k", "Flash Heal" }, c = { "h", "Shadow Protection" } },
+  { key = "4", n = { "x", "Devouring Plague" }, s = { "u", "Major Mana Potion" }, c = { "u", "Major Healthstone" } },
+  { key = "Q", n = { "x", "Shadow Word: Death" }, s = { "h", "Power Word: Shield" }, c = { "h", "Fear Ward" } },
+  { key = "E", n = { "x", "Vampiric Embrace" }, s = { "k", "Renew" }, c = { "p", "Inner Fire" } },
+  { key = "R", n = { "x", "Silence" }, s = { "p", "Inner Focus" }, c = { "h", "Prayer of Fortitude" } },
+  { key = "F", n = { "p", "Fade" }, s = { "p", "Psychic Scream" }, c = { "p", "Shadow Power" } },
+  { key = "T", n = { "x", "Mana Burn" }, s = { "f", "Shoot" }, c = { "kp", "Holy Nova" } },
+  { key = "G", n = { "x", "Mind Control" }, s = { "h", "Levitate" }, c = { "d", "Resurrection" } },
+  { key = "Z", n = { "u", "13" }, s = { "u", "14" }, c = { "p", "Will to Survive" } },
+  { key = "X", n = { "u", "Demonic Rune" }, s = { "x", "Shackle Undead" }, c = { "u", "Major Healing Potion" } },
 }
--- side buttons: same as Holy (mount, food, Hearthstone...), only Mouse 5 differs
+-- side buttons: same as Holy; Mouse 5 Prayer of Mending drops Shadowform first
 local SH_SIDE = {
-  BUTTON5 = { key = "BUTTON5", name = "M5", slot = 33, l = { "h", "Power Word: Shield" } },
-  ["SHIFT-BUTTON5"] = { key = "SHIFT-BUTTON5", name = "sM5", slot = 34, l = { "k", "Flash Heal" } },
+  BUTTON5 = { key = "BUTTON5", name = "M5", slot = 33, l = { "k", "Prayer of Mending" } },
 }
 local LAYOUTS = {
   heal = { cols = COLS, prefix = "FPK ", label = "Holy" },
@@ -88,6 +93,7 @@ function K.Body(l)
   if kind == "u" then return b .. "/use " .. what end
   if l.focus then b = b .. "/cast Inner Focus\n" end
   if kind == "f" then return b .. "/cast !" .. what end
+  if kind == "kp" then return b .. "/cancelaura Shadowform\n/cast " .. what end
   if kind == "k" then b = b .. "/cancelaura Shadowform\n"; kind = "h" end
   local c = ({ h = "[@mouseover,help,nodead][] ", d = "[@mouseover,help,dead][] ", x = "[@mouseover,harm,nodead][] ",
                a = "[@mouseover,exists,nodead][] " })[kind] or ""

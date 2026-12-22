@@ -33,8 +33,9 @@ local COLS = {
   { key = "X", n = { "u", "Demonic Rune" }, s = { "x", "Shackle Undead" }, c = { "x", "Mind Control" } },
 }
 -- out-of-combat buttons on the right bar (slots 25-34)
--- C: dismount, or drop Shadowform (outdoors only, where a mount can work) and call your chosen mount
-local MOUNT = "/dismount [mounted]\n/cancelaura [nomounted,outdoors] Shadowform\n/run FPK_Mount()"
+-- C: dismount, or call your chosen mount. The C key presses a hidden button (like V for food), so it works the
+-- same in both specs whatever is on the bars; the bar button clicks the same hidden button.
+local MOUNT = "/click ForeverPlanMount"
 K.MOUNT_NAME = "Cerulean Prideclaw"
 local function MountName() return (ForeverPlanDB and ForeverPlanDB.keys and ForeverPlanDB.keys.mount) or K.MOUNT_NAME end
 -- your mount by name from the mount journal: id, icon (nil if you don't have it)
@@ -47,8 +48,23 @@ function K.MountId(name)
   end
 end
 function FPK_Mount()
-  if IsMounted() then return end
+  if IsMounted() then Dismount() return end
   C_MountJournal.SummonByID(K.MountId() or 0)   -- not found: a random favourite, as before
+end
+do
+  local mb = CreateFrame("Button", "ForeverPlanMount", UIParent, "SecureActionButtonTemplate")
+  mb:RegisterForClicks("AnyUp")
+  mb:Hide()
+  mb:SetAttribute("type", "macro")
+  mb:SetAttribute("macrotext", "/run FPK_Mount()")
+  K.mountBtn = mb
+  local ev = CreateFrame("Frame")
+  ev:RegisterEvent("PLAYER_ENTERING_WORLD")
+  ev:RegisterEvent("PLAYER_REGEN_ENABLED")
+  ev:SetScript("OnEvent", function()
+    if K.mountBound or InCombatLockdown() then return end
+    SetOverrideBindingClick(mb, true, "C", "ForeverPlanMount", "LeftButton"); K.mountBound = true
+  end)
 end
 local SIDE = {
   { key = "C", name = "C", slot = 25, body = MOUNT },
@@ -389,6 +405,16 @@ SlashCmdList.FOREVERPLANKEYS = function(msg)
       local id, _, n = K.MountId()
       P(id and ("C calls " .. n) or ("C: " .. MountName() .. " not found, a random favourite is used"))
     end
+  elseif msg == "check" then
+    for _, k in ipairs({ "C", "V" }) do
+      local a = GetBindingAction(k, true)
+      P(k .. " runs: " .. ((a and a ~= "") and a or "nothing"))
+    end
+    local id, _, n = K.MountId()
+    P("mount: " .. (id and n or (MountName() .. " not found, random favourite")))
+    K.UpdateFood()
+    local b = K.foodNow
+    P("food: " .. (b and b.name or "nothing found") .. "; spec layout now: " .. K.CurrentLayout() .. ", last applied: " .. tostring(DBK().last))
   elseif msg == "show" then for _, b in ipairs(Plan()) do print(b.name .. " [" .. b.bind .. "]: " .. (b.body or "(empty)"):gsub("\n", " | ")) end
-  else P("/fpkeys apply [heal|shadow] | undo [heal|shadow] | auto on|off | vuhdo | show | food | mount [name]") end
+  else P("/fpkeys apply [heal|shadow] | undo [heal|shadow] | auto on|off | vuhdo | show | food | mount [name] | check") end
 end

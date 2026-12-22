@@ -48,12 +48,16 @@ function K.MountId(name)
   end
 end
 function FPK_Mount()
+  local now = GetTime()
+  if K.mountAt and now - K.mountAt < 0.4 then return end   -- key down and key up both click: act once
+  K.mountAt = now
   if IsMounted() then Dismount() return end
-  C_MountJournal.SummonByID(K.MountId() or 0)   -- not found: a random favourite, as before
+  local id = K.MountId()   -- one value only: SummonByID fails silently with extra arguments
+  C_MountJournal.SummonByID(id or 0)   -- not found: a random favourite, as before
 end
 do
   local mb = CreateFrame("Button", "ForeverPlanMount", UIParent, "SecureActionButtonTemplate")
-  mb:RegisterForClicks("AnyUp")
+  mb:RegisterForClicks("AnyUp", "AnyDown")
   mb:Hide()
   mb:SetAttribute("type", "macro")
   mb:SetAttribute("macrotext", "/run FPK_Mount()")
@@ -194,7 +198,8 @@ function K.Apply(lay, quiet)
   d.placed = d.placed or {}
   local free = {}
   local used = {}
-  for k, v in pairs(d) do if type(v) == "table" and k:match("^backup") and v.stash then for _, dest in pairs(v.stash) do used[dest] = true end end end
+  -- each spec has its own bars, so only this layout's own stash counts (a slot in use in this spec has an action anyway)
+  for _, dest in pairs(bk.stash) do used[dest] = true end
   for slot = 145, 180 do if not HasAction(slot) and not used[slot] then free[#free + 1] = slot end end
   -- overflow: stance pages 3-4 (slots 97-120), which a priest never shows (Shadowform uses 73-84)
   for slot = 97, 120 do if not HasAction(slot) and not used[slot] then free[#free + 1] = slot end end

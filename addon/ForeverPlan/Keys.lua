@@ -4,11 +4,14 @@
 -- spells go to the frame under your mouse, else your target, else you; harmful ones to the enemy under your mouse,
 -- else your target. Alt stays free for VuhDo.
 -- /fpkeys apply   macros, buttons and key bindings (old buttons are moved to hidden bar 6, nothing deleted)
+-- /fpkeys apply shadow   the Shadow layout (BG / dps) on the same keys; after that, switching spec swaps the layout
+--                         by itself (/fpkeys auto off to stop). /fpkeys apply heal for the Holy one.
 -- /fpkeys vuhdo   write the click table into VuhDo (takes effect after /reload)
 -- /fpkeys undo    put back the bars, keys and VuhDo clicks from before the first apply
 -- /fpkeys show    print every button's macro
 local K = {}
 ForeverPlan_Keys = K
+local skippedSpell
 local function P(...) print("|cff66ccffFP keys:|r", ...) end
 
 local GH1, GH2, GH4 = "Greater Heal(Rank 1)", "Greater Heal(Rank 2)", "Greater Heal(Rank 4)"
@@ -43,6 +46,32 @@ local SIDE = {
   { key = "BUTTON5", name = "M5", slot = 33, l = { "h", "Prayer of Mending" } },
   { key = "SHIFT-BUTTON5", name = "sM5", slot = 34, l = { "h", "Power Word: Shield" } },
 }
+-- Shadow layout (BG and dps), same keys and rows, no rotation macros: one spell per key.
+-- Extra kinds: a = any unit (mouseover > target), k = friendly heal that drops Shadowform first, f = /cast !spell
+-- (never toggles off: Shadowform, Shoot). Plain spells (p) are placed straight on the bar, no macro needed.
+local SH_COLS = {
+  { key = "1", n = { "x", "Mind Blast" }, s = { "k", "Flash Heal" }, c = { "h", "Power Word: Fortitude" } },
+  { key = "2", n = { "x", "Mind Flay" }, s = { "k", "Renew" }, c = { "p", "Inner Fire" } },
+  { key = "3", n = { "x", "Shadow Word: Pain" }, s = { "k", "Prayer of Mending" }, c = { "h", "Shadow Protection" } },
+  { key = "4", n = { "x", "Devouring Plague" }, s = { "u", "Major Healing Potion" }, c = { "u", "Major Healthstone" } },
+  { key = "Q", n = { "x", "Shadow Word: Death" }, s = { "a", "Dispel Magic" }, c = { "h", "Fear Ward" } },
+  { key = "E", n = { "x", "Vampiric Embrace" }, s = { "h", "Abolish Disease" }, c = { "x", "Mind Control" } },
+  { key = "R", n = { "h", "Power Word: Shield" }, s = { "p", "Fade" }, c = { "h", "Levitate" } },
+  { key = "F", n = { "p", "Psychic Scream" }, s = { "f", "Shadowform" }, c = { "x", "Shackle Undead" } },
+  { key = "T", n = { "x", "Silence" }, s = { "f", "Shoot" }, c = { "p", "Inner Focus" } },
+  { key = "G", n = { "x", "Mana Burn" }, s = { "p", "Shadow Power" }, c = { "d", "Resurrection" } },
+  { key = "Z", n = { "u", "13" }, s = { "p", "Will to Survive" }, c = { "u", "Demonic Rune" } },
+  { key = "X", n = { "u", "14" }, s = { "u", "Major Mana Potion" }, c = { "h", "Prayer of Fortitude" } },
+}
+-- side buttons: same as Holy (mount, food, Hearthstone...), only Mouse 5 differs
+local SH_SIDE = {
+  BUTTON5 = { key = "BUTTON5", name = "M5", slot = 33, l = { "h", "Power Word: Shield" } },
+  ["SHIFT-BUTTON5"] = { key = "SHIFT-BUTTON5", name = "sM5", slot = 34, l = { "k", "Flash Heal" } },
+}
+local LAYOUTS = {
+  heal = { cols = COLS, prefix = "FPK ", label = "Holy" },
+  shadow = { cols = SH_COLS, prefix = "FPS ", label = "Shadow", side = SH_SIDE },
+}
 local ROWS = { { layer = "n", base = 0, cmd = "ACTIONBUTTON", mod = "", tag = "" },
   { layer = "s", base = 60, cmd = "MULTIACTIONBAR1BUTTON", mod = "SHIFT-", tag = "s" },
   { layer = "c", base = 48, cmd = "MULTIACTIONBAR2BUTTON", mod = "CTRL-", tag = "c" } }
@@ -58,7 +87,10 @@ function K.Body(l)
   local b = "#showtooltip\n"
   if kind == "u" then return b .. "/use " .. what end
   if l.focus then b = b .. "/cast Inner Focus\n" end
-  local c = ({ h = "[@mouseover,help,nodead][] ", d = "[@mouseover,help,dead][] ", x = "[@mouseover,harm,nodead][] " })[kind] or ""
+  if kind == "f" then return b .. "/cast !" .. what end
+  if kind == "k" then b = b .. "/cancelaura Shadowform\n"; kind = "h" end
+  local c = ({ h = "[@mouseover,help,nodead][] ", d = "[@mouseover,help,dead][] ", x = "[@mouseover,harm,nodead][] ",
+               a = "[@mouseover,exists,nodead][] " })[kind] or ""
   return b .. "/cast " .. c .. what
 end
 
@@ -74,24 +106,36 @@ local function SlotInfo(slot)
 end
 
 -- every button: { name, body, slot, binds = { key -> command } }
-local function Plan()
+local function Plan(lay)
+  lay = LAYOUTS[lay or "heal"]
   local out = {}
-  for i, col in ipairs(COLS) do
+  for i, col in ipairs(lay.cols) do
     for _, r in ipairs(ROWS) do
       local l = col[r.layer]
-      out[#out + 1] = { name = "FPK " .. r.tag .. col.key, body = l and K.Body(l) or nil, slot = r.base + i,
-        bind = r.mod .. col.key, cmd = r.cmd .. i }
+      local e = { name = lay.prefix .. r.tag .. col.key, slot = r.base + i, bind = r.mod .. col.key, cmd = r.cmd .. i }
+      if l and l[1] == "p" and lay ~= LAYOUTS.heal then e.spell = l[2]   -- plain spell: straight on the bar
+      elseif l then e.body = K.Body(l) end
+      out[#out + 1] = e
     end
   end
   for i, e in ipairs(SIDE) do
-    out[#out + 1] = { name = "FPK " .. e.name, body = e.body or K.Body(e.l), icon = e.icon, slot = e.slot, bind = e.key, cmd = "MULTIACTIONBAR3BUTTON" .. (e.slot - 24) }
+    local o = lay.side and lay.side[e.key]
+    if o then out[#out + 1] = { name = lay.prefix .. o.name, body = K.Body(o.l), slot = o.slot, bind = o.key, cmd = "MULTIACTIONBAR3BUTTON" .. (o.slot - 24) }
+    else out[#out + 1] = { name = "FPK " .. e.name, body = e.body or K.Body(e.l), icon = e.icon, slot = e.slot, bind = e.key, cmd = "MULTIACTIONBAR3BUTTON" .. (e.slot - 24) } end
   end
   return out
 end
+-- which layout fits the talents you have on now: Shadowform known = Shadow
+function K.CurrentLayout()
+  local known = (C_SpellBook and C_SpellBook.IsSpellKnown) or IsSpellKnown or IsPlayerSpell
+  local ok, sf = pcall(known, 15473)
+  return (ok and sf) and "shadow" or "heal"
+end
 
-function K.Apply()
+function K.Apply(lay, quiet)
   if InCombatLockdown() then P("not in combat") return end
-  local plan = Plan()
+  lay = lay or K.CurrentLayout()
+  local plan = Plan(lay)
   local made, failed = 0, {}
   for _, b in ipairs(plan) do
     if b.body then
@@ -105,20 +149,25 @@ function K.Apply()
   end
   if #failed > 0 then P("could not save macros: " .. table.concat(failed, ", ") .. " (General macro tab full?) - nothing else changed") return end
   local d = DBK()
-  local bk = d.backup or { at = time(), slots = {}, binds = {}, stash = {} }
-  d.backup = bk; bk.applied = true
+  -- one backup per layout (with dual spec each spec has its own bars); key bindings are shared
+  local bkey = lay == "heal" and "backup" or ("backup_" .. lay)
+  local bk = d[bkey] or { at = time(), slots = {}, binds = {}, stash = {} }
+  d[bkey] = bk; bk.applied = true
+  d.placed = d.placed or {}
   local free = {}
   local used = {}
-  for _, dest in pairs(bk.stash) do used[dest] = true end
+  for k, v in pairs(d) do if type(v) == "table" and k:match("^backup") and v.stash then for _, dest in pairs(v.stash) do used[dest] = true end end end
   for slot = 145, 180 do if not HasAction(slot) and not used[slot] then free[#free + 1] = slot end end
   -- overflow: stance pages 3-4 (slots 97-120), which a priest never shows (Shadowform uses 73-84)
   for slot = 97, 120 do if not HasAction(slot) and not used[slot] then free[#free + 1] = slot end end
   local skipped = {}
+  skippedSpell = nil
   for _, b in ipairs(plan) do
     local slot = b.slot
     local cur = SlotInfo(slot)
     if bk.slots[slot] == nil then bk.slots[slot] = cur end
-    local ours = cur and cur.t == "macro" and cur.text and cur.text:match("^FPK ")
+    local ours = cur and ((cur.t == "macro" and cur.text and (cur.text:match("^FPK ") or cur.text:match("^FPS ")))
+      or (cur.t == "spell" and d.placed[slot]))
     local ok = true
     if cur and not ours then
       local dest = table.remove(free, 1)
@@ -127,7 +176,13 @@ function K.Apply()
     end
     if ok then
       ClearCursor()
-      if b.body then PickupMacro(b.name); PlaceAction(slot) elseif HasAction(slot) then PickupAction(slot) end
+      if b.body then PickupMacro(b.name); PlaceAction(slot); d.placed[slot] = nil
+      elseif b.spell then
+        local pick = (C_Spell and C_Spell.PickupSpell) or PickupSpell
+        local okP = pcall(pick, b.spell)
+        if okP and GetCursorInfo() then PlaceAction(slot); d.placed[slot] = true
+        else if HasAction(slot) then PickupAction(slot) end; skippedSpell = skippedSpell or {}; skippedSpell[#skippedSpell + 1] = b.spell end
+      elseif HasAction(slot) then PickupAction(slot) end
       ClearCursor()
     end
   end
@@ -144,13 +199,19 @@ function K.Apply()
     if not mine[k] and a and (a:match("^ACTIONBUTTON") or a:match("^MULTIACTIONBAR")) then Bind(k, nil) end
   end
   SaveBindings(GetCurrentBindingSet())
-  P(string.format("three-row layout on (%d new macros). Columns 1 2 3 4 Q E R F T G Z X: plain row = main bar, Shift row above it, Ctrl row above that; C V 5 and Mouse 5 on the right bar. Your old buttons are on hidden bar 6 (Edit Mode to show it). /fpkeys undo puts everything back.", made))
+  d.last = lay
+  if lay ~= "heal" then d.auto = true end
+  if skippedSpell then P("not in your spellbook (left empty): " .. table.concat(skippedSpell, ", ")) end
+  if quiet then P(LAYOUTS[lay].label .. " layout on") return end
+  P(string.format(LAYOUTS[lay].label .. " three-row layout on (%d new macros). Columns 1 2 3 4 Q E R F T G Z X: plain row = main bar, Shift row above it, Ctrl row above that; C V 5 and Mouse 5 on the right bar. Your old buttons are on hidden bar 6 (Edit Mode to show it). /fpkeys undo puts everything back.", made))
   if #skipped > 0 then P("no free hidden slot, left as they were: slots " .. table.concat(skipped, ", ")) end
 end
 
-function K.Undo()
+function K.Undo(lay)
   if InCombatLockdown() then P("not in combat") return end
-  local b = DBK().backup
+  lay = lay or K.CurrentLayout()
+  local bkey = lay == "heal" and "backup" or ("backup_" .. lay)
+  local b = DBK()[bkey]
   if not b then P("nothing to undo") return end
   for slot, dest in pairs(b.stash) do
     ClearCursor(); PickupAction(dest); PlaceAction(slot); ClearCursor()
@@ -165,8 +226,9 @@ function K.Undo()
     for k, v in pairs(b.vuhdo) do VUHDO_SPELL_ASSIGNMENTS[k] = { v[1], v[2], v[3] } end
     P("VuhDo clicks restored; /reload to use them")
   end
-  DBK().backup = nil
-  P("bars, keys back to before the layout")
+  DBK()[bkey] = nil
+  if lay ~= "heal" then DBK().auto = nil end
+  P("bars, keys back to before the " .. LAYOUTS[lay].label .. " layout")
 end
 
 function K.VuhDo()
@@ -261,16 +323,40 @@ do
   end)
 end
 
+-- dual spec: when you switch spec, put the matching layout on (only after you've used the Shadow layout once)
+do
+  local f = CreateFrame("Frame")
+  for _, e in ipairs({ "ACTIVE_TALENT_GROUP_CHANGED", "PLAYER_REGEN_ENABLED" }) do pcall(f.RegisterEvent, f, e) end
+  f:SetScript("OnEvent", function(_, e)
+    local d = ForeverPlanDB and ForeverPlanDB.keys
+    if not (d and d.auto) then return end
+    if e == "PLAYER_REGEN_ENABLED" and not K.pendingSwap then return end
+    if InCombatLockdown() then K.pendingSwap = true return end
+    K.pendingSwap = nil
+    C_Timer.After(1, function()
+      if InCombatLockdown() then K.pendingSwap = true return end
+      local lay = K.CurrentLayout()
+      if lay ~= d.last then K.Apply(lay, true) end
+    end)
+  end)
+end
+
 SLASH_FOREVERPLANKEYS1 = "/fpkeys"
 SlashCmdList.FOREVERPLANKEYS = function(msg)
   msg = (msg or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
   if msg == "apply" then K.Apply()
+  elseif msg == "apply heal" or msg == "apply holy" then K.Apply("heal")
+  elseif msg == "apply shadow" or msg == "apply sp" then K.Apply("shadow")
   elseif msg == "undo" then K.Undo()
+  elseif msg == "undo shadow" then K.Undo("shadow")
+  elseif msg == "undo heal" then K.Undo("heal")
+  elseif msg == "auto off" then DBK().auto = nil; P("spec switch no longer changes the bars")
+  elseif msg == "auto on" then DBK().auto = true; P("bars follow your spec: Holy layout or Shadow layout")
   elseif msg == "vuhdo" then K.VuhDo()
   elseif msg == "food" then
     K.UpdateFood()
     local b = K.foodNow
     P(b and ("V eats/drinks: %s (bag %d slot %d)"):format(b.name, b.bag, b.slot) or ("V: nothing to eat or drink found (%d items checked)"):format(K.foodSeen or 0))
   elseif msg == "show" then for _, b in ipairs(Plan()) do print(b.name .. " [" .. b.bind .. "]: " .. (b.body or "(empty)"):gsub("\n", " | ")) end
-  else P("/fpkeys apply | vuhdo | undo | show | food") end
+  else P("/fpkeys apply [heal|shadow] | undo [heal|shadow] | auto on|off | vuhdo | show | food") end
 end

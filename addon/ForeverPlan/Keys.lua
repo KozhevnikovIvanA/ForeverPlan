@@ -33,7 +33,23 @@ local COLS = {
   { key = "X", n = { "u", "Demonic Rune" }, s = { "x", "Shackle Undead" }, c = { "x", "Mind Control" } },
 }
 -- out-of-combat buttons on the right bar (slots 25-34)
-local MOUNT = "#showtooltip\n/dismount [mounted]\n/run if not IsMounted() then C_MountJournal.SummonByID(0) end"
+-- C: dismount, or drop Shadowform (outdoors only, where a mount can work) and call your chosen mount
+local MOUNT = "/dismount [mounted]\n/cancelaura [nomounted,outdoors] Shadowform\n/run FPK_Mount()"
+K.MOUNT_NAME = "Cerulean Prideclaw"
+local function MountName() return (ForeverPlanDB and ForeverPlanDB.keys and ForeverPlanDB.keys.mount) or K.MOUNT_NAME end
+-- your mount by name from the mount journal: id, icon (nil if you don't have it)
+function K.MountId(name)
+  if not (C_MountJournal and C_MountJournal.GetMountIDs) then return end
+  name = (name or MountName()):lower()
+  for _, id in ipairs(C_MountJournal.GetMountIDs()) do
+    local n, _, icon, _, _, _, _, _, _, _, coll = C_MountJournal.GetMountInfoByID(id)
+    if n and n:lower() == name and coll ~= false then return id, icon, n end
+  end
+end
+function FPK_Mount()
+  if IsMounted() then return end
+  C_MountJournal.SummonByID(K.MountId() or 0)   -- not found: a random favourite, as before
+end
 local SIDE = {
   { key = "C", name = "C", slot = 25, body = MOUNT },
   { key = "SHIFT-C", name = "sC", slot = 26, l = { "x", "Holy Fire" } },
@@ -127,7 +143,7 @@ local function Plan(lay)
   for i, e in ipairs(SIDE) do
     local o = lay.side and lay.side[e.key]
     if o then out[#out + 1] = { name = lay.prefix .. o.name, body = K.Body(o.l), slot = o.slot, bind = o.key, cmd = "MULTIACTIONBAR3BUTTON" .. (o.slot - 24) }
-    else out[#out + 1] = { name = "FPK " .. e.name, body = e.body or K.Body(e.l), icon = e.icon, slot = e.slot, bind = e.key, cmd = "MULTIACTIONBAR3BUTTON" .. (e.slot - 24) } end
+    else out[#out + 1] = { name = "FPK " .. e.name, body = e.body or K.Body(e.l), icon = (e.body == MOUNT and select(2, K.MountId())) or e.icon, slot = e.slot, bind = e.key, cmd = "MULTIACTIONBAR3BUTTON" .. (e.slot - 24) } end
   end
   return out
 end
@@ -363,6 +379,16 @@ SlashCmdList.FOREVERPLANKEYS = function(msg)
     K.UpdateFood()
     local b = K.foodNow
     P(b and ("V eats/drinks: %s (bag %d slot %d)"):format(b.name, b.bag, b.slot) or ("V: nothing to eat or drink found (%d items checked)"):format(K.foodSeen or 0))
+  elseif msg == "mount" or msg:match("^mount ") then
+    local want = msg:match("^mount%s+(.+)$")
+    if want then
+      local id, _, n = K.MountId(want)
+      if not id then P("no mount called '" .. want .. "' in your mount journal"); return end
+      DBK().mount = n; P("C now calls " .. n .. ". /fpkeys apply to refresh the button icon.")
+    else
+      local id, _, n = K.MountId()
+      P(id and ("C calls " .. n) or ("C: " .. MountName() .. " not found, a random favourite is used"))
+    end
   elseif msg == "show" then for _, b in ipairs(Plan()) do print(b.name .. " [" .. b.bind .. "]: " .. (b.body or "(empty)"):gsub("\n", " | ")) end
-  else P("/fpkeys apply [heal|shadow] | undo [heal|shadow] | auto on|off | vuhdo | show | food") end
+  else P("/fpkeys apply [heal|shadow] | undo [heal|shadow] | auto on|off | vuhdo | show | food | mount [name]") end
 end

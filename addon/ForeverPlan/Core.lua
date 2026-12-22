@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.62.2"
+local VERSION = "0.62.3"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -12084,6 +12084,94 @@ do
     if not ok or not data or not data.lines then return nil end
     return ParseLines(data.lines)
   end
+  do
+  -- 0.62.3 /fp sets: the stats of every saved equipment set (Heal, SP, ...), item by item, with the set bonuses
+  -- that set actually turns on. Saved to ForeverPlanDB.gearSets for analysis; a short total per set in chat.
+  local function LinkAt(loc)
+    if not loc or loc < 0 or loc == 0 then return nil end
+    local player, bank, bags, slot, bag
+    if EquipmentManager_GetLocationData then
+      local okL, d = pcall(EquipmentManager_GetLocationData, loc)
+      if okL and type(d) == "table" then player, bank, bags, slot, bag = d.isPlayer, d.isBank, d.isBags, d.slot, d.bag end
+    end
+    if slot == nil and EquipmentManager_UnpackLocation then
+      local okU, a, b, c, d2, e, f = pcall(EquipmentManager_UnpackLocation, loc)
+      if okU then
+        if type(d2) == "boolean" then player, bank, bags, slot, bag = a, b, c, e, f   -- (player, bank, bags, void, slot, bag)
+        else player, bank, bags, slot, bag = a, b, c, d2, e end
+      end
+    end
+    if bags and bag and slot then return C_Container.GetContainerItemLink(bag, slot), "bags" end
+    if bank and bag and slot then return C_Container.GetContainerItemLink(bag, slot), "bank" end
+    if bank and slot then return GetInventoryItemLink("player", slot), "bank" end
+    if player and slot then return GetInventoryItemLink("player", slot), "worn" end
+  end
+  local function BonusStats(text)
+    local s = {}
+    local t = text:gsub("^%(%d+%) ", ""):gsub("^Set: ", "")
+    local done = false
+    for _, p in ipairs(ATTR) do local v = t:match(p[1]); if v then Add(s, p[2], v); done = true; break end end
+    if not done then MagicLine(t, s) end
+    s.raw = nil
+    return s
+  end
+  function ns.DumpSets()
+    if not (C_EquipmentSet and C_EquipmentSet.GetEquipmentSetIDs) then P("equipment sets aren't available") return end
+    DB.gearSets = {}
+    local SKIP = { rl = true, dps = false }
+    for _, sid in ipairs(C_EquipmentSet.GetEquipmentSetIDs() or {}) do
+      local name = C_EquipmentSet.GetEquipmentSetInfo(sid)
+      local locs = C_EquipmentSet.GetItemLocations(sid) or {}
+      local out = { items = {}, total = {}, bonuses = {}, missing = {} }
+      local setCount, setLines = {}, {}
+      for slot = 1, 19 do
+        local loc = locs[slot]
+        if loc and loc ~= -1 and loc ~= 0 then
+          local link, where = LinkAt(loc)
+          if link then
+            local okT, data = pcall(C_TooltipInfo.GetHyperlink, link)
+            local lines = (okT and data and data.lines) or {}
+            local keep, setName = {}, nil
+            for _, ln in ipairs(lines) do
+              local t = ln.leftText or ""
+              local sn = t:match("^(.-) %(%d+/%d+%)$")
+              if sn and not setName then setName = sn end
+              local num, btxt = t:match("^%((%d+)%) Set: (.+)$")
+              if num then setLines[setName or "?"] = setLines[setName or "?"] or {}; setLines[setName or "?"][btxt] = tonumber(num)
+              elseif t:match("^Set: ") then
+                setLines[setName or "?"] = setLines[setName or "?"] or {}
+                local b = t:gsub("^Set: ", "")
+                if setLines[setName or "?"][b] == nil then setLines[setName or "?"][b] = 0 end
+              else keep[#keep + 1] = ln end
+            end
+            if setName then setCount[setName] = (setCount[setName] or 0) + 1 end
+            local st = ParseLines(keep)
+            local item = { slot = slot, link = link, where = where, name = link:match("%[(.-)%]"), set = setName }
+            for k, v in pairs(st) do if type(v) == "number" and not SKIP[k] then item[k] = v; out.total[k] = (out.total[k] or 0) + v end end
+            out.items[#out.items + 1] = item
+          else out.missing[#out.missing + 1] = slot end
+        end
+      end
+      -- set bonuses this set turns on (thresholds read from the tooltips; an unnumbered line = on now)
+      for sn, list in pairs(setLines) do
+        local have = setCount[sn] or 0
+        for txt, need in pairs(list) do
+          if need <= have then
+            local bs = BonusStats(txt)
+            out.bonuses[#out.bonuses + 1] = ("%s (%d): %s"):format(sn, have, txt)
+            for k, v in pairs(bs) do if type(v) == "number" then out.total[k] = (out.total[k] or 0) + v end end
+          end
+        end
+      end
+      DB.gearSets[name] = out
+      local t = out.total
+      P(("set %s: heal %d (incl. %d both), spell damage %d (+%d shadow), Int %d, Spi %d, Sta %d, mp5 %d, crit %s%%%s"):format(name,
+        (t.heal or 0) + (t.sp or 0), t.sp or 0, (t.spelldmg or 0) + (t.sp or 0), t.shadow or 0, t.int or 0, t.spi or 0, t.sta or 0, t.mp5 or 0,
+        tostring(t.spellcrit or 0), #out.missing > 0 and (" |cffff8800(%d items not found: in the bank?)|r"):format(#out.missing) or ""))
+    end
+    P("saved for analysis (written to disk on /reload)")
+  end
+  end
   -- vendor price of an item: what a vendor actually paid you for it (recorded on every vendor sale) wins,
   -- then the tooltip's "Sell Price", then the item info, then the addon's saved item data; nil = not known yet
   local function VendorPrice(id, s, link)
@@ -13832,6 +13920,7 @@ SlashCmdList.FOREVERPLAN = function(msg)
   elseif msg == "autocrate off" then DB.ui.autoCrate = false; P("crate auto hand-in off")
   elseif msg == "autocrate on" then DB.ui.autoCrate = nil; P("crate auto hand-in on")
   elseif msg == "bar" then ns.ToggleBar()
+  elseif msg == "sets" then if ns.DumpSets then ns.DumpSets() end
   elseif msg == "mix" or msg == "flasks" then
     ns.ShowWin("mix", true); ns.Refresh()
   elseif msg:match("^mix ") then

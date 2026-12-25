@@ -226,11 +226,35 @@ end
 -- The game hands addons player-written notes/titles as protected strings ("|Kt1458|k"): drawn as text on screen,
 -- unreadable to addons. So a protected note counts as "maybe": kept, since it might say "key".
 local function Protected(x) return type(x) == "string" and x:find("|K", 1, true) ~= nil end
+-- The game draws a note it can't show as the plain word "Unknown". That says nothing about a key, so it doesn't count.
+-- Addons can't read the drawn text, only its size: compare it with the size of that word. Not cached, since the
+-- game may fill the text in a moment later.
+function G.Unreadable(x)
+  if not Protected(x) then return false end
+  local fs = G.measure
+  if not fs then
+    fs = UIParent:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall"); fs:Hide()
+    G.measure = fs
+  end
+  local function width(t)
+    fs:SetText(t)
+    local ok, w = pcall(fs.GetStringWidth, fs)
+    if not ok or isSecret(w) then return nil end
+    return tonumber(w)
+  end
+  local w = width(x)
+  if not w or w <= 0 then return false end
+  for _, u in ipairs({ UNKNOWN or "Unknown", "Unknown" }) do
+    local uw = width(u)
+    if uw and math.abs(w - uw) < 0.05 then return true end
+  end
+  return false
+end
 function G.HasKey(c)
   if c.key ~= nil then return c.key end
   local txt = ((c.title or "") .. " " .. (c.note or "") .. " " .. (c.reply or "")):lower()
   if G.ParseKey(txt) == true then return true end
-  return Protected(c.note) or Protected(c.title)
+  return (Protected(c.note) and not G.Unreadable(c.note)) or (Protected(c.title) and not G.Unreadable(c.title))
 end
 
 function G.MatchesTemplate(low)
@@ -878,7 +902,7 @@ function G.GearStatus()
   end
   if not ForeverPlanGatherGear then return "|cffffcc00Gear: no data yet|r (PC script, then /reload twice)" end
   local s = ("Gear %d/%d, data %s old"):format(known, n, ago(ForeverPlanGatherGear.t))
-  if waiting > 0 then s = s .. (" · |cffffcc00%d new: /reload, ~10s, /reload|r"):format(waiting) end
+  -- how many are still waiting is on the Get gear button above
   return s
 end
 
@@ -1050,7 +1074,7 @@ function G.Build()
   end
   G.f60Chk = Filter("f60", "60 only", 86, "Hide players below level 60.")
   G.fDistChk = Filter("fDistinct", "Distinct class", 152, "Hide classes already in your group.")
-  G.fKeyChk = Filter("fKey", "Key", 256, "Hide players with no note and no key in their reply. The game hides listing notes from addons, so anyone who wrote a note is kept (it may say key): read it in the Listing column or tooltip.")
+  G.fKeyChk = Filter("fKey", "Key", 256, "Hide players with no note and no key in their reply. The game hides listing notes from addons, so anyone who wrote a note is kept (it may say key), unless the game shows it as Unknown: read it in the Listing column or tooltip.")
   G.fRoleChk = {}
   local rx = 322
   for _, r in ipairs(ROLES) do
@@ -1067,7 +1091,7 @@ function G.Build()
     rx = rx + (r == "heal" and 70 or 62)
   end
   G.hiddenT = Txt(f, "s", 0.6, 0.6, 0.6); G.hiddenT:SetPoint("TOPLEFT", rx + 2, -204)
-  G.gearT = Txt(f, "s", 0.8, 0.8, 0.8); G.gearT:SetPoint("TOPRIGHT", -14, -204); G.gearT:SetWidth(240); G.gearT:SetJustifyH("RIGHT"); G.gearT:SetWordWrap(false)
+  G.gearT = Txt(f, "s", 0.8, 0.8, 0.8); G.gearT:SetPoint("TOPRIGHT", -14, -204); G.gearT:SetWidth(170); G.gearT:SetJustifyH("RIGHT"); G.gearT:SetWordWrap(false)
   local hdr = CreateFrame("Frame", nil, f); hdr:SetSize(760, 18); hdr:SetPoint("TOPLEFT", 12, -220)
   local hbg = hdr:CreateTexture(nil, "BACKGROUND"); hbg:SetAllPoints(); hbg:SetColorTexture(1, 1, 1, 0.08)
   for _, h in ipairs({ { "role", "Role (click)" }, { "name", "Name" }, { "class", "Class" }, { "gear", "Avg ilvl" }, { "gs", "GS" }, { "stat", "Main stat" }, { "ep", "Epic" }, { "note", "Listing" }, { "why", "Why" } }) do
@@ -1105,7 +1129,8 @@ function G.Build()
       GameTooltip:AddLine(s.c.name .. (s.c.class and (" (" .. s.c.class:lower() .. ")") or ""))
       if s.c.acts and s.c.acts ~= "" then GameTooltip:AddLine("Signed up for: " .. s.c.acts, 1, 0.82, 0, true) end
       if s.c.title then GameTooltip:AddLine("Title: " .. s.c.title, 0.9, 0.9, 0.9, true) end
-      if s.c.note then GameTooltip:AddLine("Note: " .. s.c.note, 0.9, 0.9, 0.9, true)
+      if s.c.note and G.Unreadable(s.c.note) then GameTooltip:AddLine("Note: the game can't show it", 0.5, 0.5, 0.5)
+      elseif s.c.note then GameTooltip:AddLine("Note: " .. s.c.note, 0.9, 0.9, 0.9, true)
       elseif s.c.acts then GameTooltip:AddLine("Note: none", 0.5, 0.5, 0.5) end
       if s.c.msg and not s.c.acts then GameTooltip:AddLine(s.c.msg, 0.8, 0.8, 0.8, true) end
       if s.c.roles then

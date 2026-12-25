@@ -243,7 +243,7 @@ function G.ParseKey(low)
   return true
 end
 
--- key filter: they said they have a key in a reply, or their listing title/note mentions one.
+-- key filter: the listing has a note (or title) you can read on screen.
 -- The game hands addons player-written notes/titles as protected strings ("|Kt1458|k"): drawn as text on screen,
 -- unreadable to addons. So a protected note counts as "maybe": kept, since it might say "key".
 local function Protected(x) return type(x) == "string" and x:find("|K", 1, true) ~= nil end
@@ -271,10 +271,9 @@ function G.Unreadable(x)
   end
   return false
 end
+-- the filter goes by the listing's note only, not by chat or whispers
 function G.HasKey(c)
-  if c.key ~= nil then return c.key end
-  local txt = ((c.title or "") .. " " .. (c.note or "") .. " " .. (c.reply or "")):lower()
-  if G.ParseKey(txt) == true then return true end
+  if G.ParseKey(((c.title or "") .. " " .. (c.note or "")):lower()) == true then return true end
   return (Protected(c.note) and not G.Unreadable(c.note)) or (Protected(c.title) and not G.Unreadable(c.title))
 end
 
@@ -831,7 +830,7 @@ function G.OnGFResults()
           c.note = cm
           c.title = info.name and info.name ~= "" and info.name or nil
           local where = extra and extra.area and extra.area ~= "" and (extra.area .. ": ") or ""
-          c.msg = (c.level and c.level ~= 60 and ("lvl " .. c.level .. " ") or "") .. where .. (cm or (here and "listed for this" or "listed"))
+          c.msg = (c.level and c.level ~= 60 and ("lvl " .. c.level .. " ") or "") .. (cm or (where .. (here and "listed for this" or "listed")))
           local k = cm and G.ParseKey(cm:lower())
           if k ~= nil then c.key = k end
           if isNew then added = added + 1 end
@@ -990,7 +989,7 @@ end
 function G.Build()
   local f = CreateFrame("Frame", "ForeverPlanGatherFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
   G.f = f
-  f:SetSize(864, 600)
+  f:SetSize(984, 600)
   f:SetPoint("CENTER")
   f:SetFrameStrata("MEDIUM")
   if f.SetBackdrop then
@@ -1116,7 +1115,7 @@ function G.Build()
   G.decEmpty = Txt(f, "s", 0.55, 0.55, 0.55); G.decEmpty:SetPoint("TOPLEFT", 12, -130)
   G.decEmpty:SetText("Replies to your whispers appear here.")
   for i = 1, 4 do
-    local row = CreateFrame("Frame", nil, f); row:SetSize(840, 22); row:SetPoint("TOPLEFT", 12, -106 - i * 22)
+    local row = CreateFrame("Frame", nil, f); row:SetSize(960, 22); row:SetPoint("TOPLEFT", 12, -106 - i * 22)
     row.t = Txt(row, "s"); row.t:SetPoint("LEFT", 0, 0); row.t:SetWidth(570); row.t:SetWordWrap(false)
     row.ok = Btn(row, 120, 20, "Approve and invite", function() if row.c then G.Approve(row.c) end end)
     row.ok:SetPoint("LEFT", 576, 0)
@@ -1126,7 +1125,7 @@ function G.Build()
   end
 
   -- ranked list: columns
-  local COL = { chk = 0, role = 24, name = 108, class = 258, gear = 326, gs = 374, stat = 412, ep = 482, note = 512, why = 604, tell = 678, inv = 736, both = 784 }
+  local COL = { chk = 0, role = 24, name = 108, class = 258, gear = 326, gs = 374, stat = 412, ep = 482, note = 516, why = 728, tell = 798, inv = 856, both = 904 }
   local lh = Txt(f, "s", 1, 0.82, 0); lh:SetPoint("TOPLEFT", 12, -204); lh:SetText("Candidates")
   local function Filter(key, label, x, tip)
     local cb = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate"); cb:SetSize(20, 20); cb:SetPoint("TOPLEFT", x, -199)
@@ -1138,7 +1137,7 @@ function G.Build()
   end
   G.f60Chk = Filter("f60", "60 only", 86, "Hide players below level 60.")
   G.fDistChk = Filter("fDistinct", "Distinct class", 152, "Hide classes already in your group.")
-  G.fKeyChk = Filter("fKey", "Key", 256, "Hide players with no note and no key in their reply. The game hides listing notes from addons, so anyone who wrote a note is kept (it may say key), unless the game shows it as Unknown: read it in the Listing column or tooltip.")
+  G.fKeyChk = Filter("fKey", "Key", 256, "Show only players who wrote a note in their listing, so you can check it for a key in the Note column. The game doesn't let addons read the notes, so the filter can't look for the word itself.")
   G.fRoleChk = {}
   local rx = 322
   for _, r in ipairs(ROLES) do
@@ -1156,14 +1155,14 @@ function G.Build()
   end
   G.hiddenT = Txt(f, "s", 0.6, 0.6, 0.6); G.hiddenT:SetPoint("TOPLEFT", rx + 2, -204)
   G.gearT = Txt(f, "s", 0.8, 0.8, 0.8); G.gearT:SetPoint("TOPRIGHT", -14, -204); G.gearT:SetWidth(170); G.gearT:SetJustifyH("RIGHT"); G.gearT:SetWordWrap(false)
-  local hdr = CreateFrame("Frame", nil, f); hdr:SetSize(840, 18); hdr:SetPoint("TOPLEFT", 12, -220)
+  local hdr = CreateFrame("Frame", nil, f); hdr:SetSize(960, 18); hdr:SetPoint("TOPLEFT", 12, -220)
   local hbg = hdr:CreateTexture(nil, "BACKGROUND"); hbg:SetAllPoints(); hbg:SetColorTexture(1, 1, 1, 0.08)
-  for _, h in ipairs({ { "role", "Role (click)" }, { "name", "Name" }, { "class", "Class" }, { "gear", "Avg ilvl" }, { "gs", "GS v" }, { "stat", "Main stat" }, { "ep", "Epic" }, { "note", "Listing" }, { "why", "Status / why" } }) do
+  for _, h in ipairs({ { "role", "Role (click)" }, { "name", "Name" }, { "class", "Class" }, { "gear", "Avg ilvl" }, { "gs", "GS v" }, { "stat", "Main stat" }, { "ep", "Epic" }, { "note", "Note" }, { "why", "Status / why" } }) do
     local t = Txt(hdr, "s", 0.7, 0.7, 0.7); t:SetPoint("LEFT", COL[h[1]] + 2, 0); t:SetText(h[2])
   end
   G.listEmpty = Txt(f, "s", 0.55, 0.55, 0.55); G.listEmpty:SetPoint("TOPLEFT", 14, -246); G.listEmpty:SetWidth(740); G.listEmpty:SetJustifyV("TOP")
   for i = 1, 10 do
-    local row = CreateFrame("Frame", nil, f); row:SetSize(840, 22); row:SetPoint("TOPLEFT", 12, -218 - i * 22)
+    local row = CreateFrame("Frame", nil, f); row:SetSize(960, 22); row:SetPoint("TOPLEFT", 12, -218 - i * 22)
     row.bg = row:CreateTexture(nil, "BACKGROUND"); row.bg:SetAllPoints(); row.bg:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.04 or 0)
     row.hl = row:CreateTexture(nil, "HIGHLIGHT"); row.hl:SetAllPoints(); row.hl:SetColorTexture(1, 0.82, 0, 0.10)
     row.chk = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate"); row.chk:SetSize(22, 22); row.chk:SetPoint("LEFT", COL.chk, 0)
@@ -1182,8 +1181,8 @@ function G.Build()
     row.gs = Txt(row, "m"); row.gs:SetPoint("LEFT", COL.gs, 0); row.gs:SetWidth(34); row.gs:SetJustifyH("RIGHT"); row.gs:SetWordWrap(false)
     row.stat = Txt(row, "s"); row.stat:SetPoint("LEFT", COL.stat, 0); row.stat:SetWidth(68); row.stat:SetJustifyH("RIGHT"); row.stat:SetWordWrap(false)
     row.ep = Txt(row, "s", 0.64, 0.21, 0.93); row.ep:SetPoint("LEFT", COL.ep, 0); row.ep:SetWidth(28); row.ep:SetJustifyH("CENTER")
-    row.msg = Txt(row, "s", 0.78, 0.78, 0.78); row.msg:SetPoint("LEFT", COL.note, 0); row.msg:SetWidth(88); row.msg:SetWordWrap(false)
-    row.why = Txt(row, "s", 0.55, 0.85, 0.55); row.why:SetPoint("LEFT", COL.why, 0); row.why:SetWidth(72); row.why:SetWordWrap(false)
+    row.msg = Txt(row, "s", 0.78, 0.78, 0.78); row.msg:SetPoint("LEFT", COL.note, 0); row.msg:SetWidth(206); row.msg:SetWordWrap(false)
+    row.why = Txt(row, "s", 0.55, 0.85, 0.55); row.why:SetPoint("LEFT", COL.why, 0); row.why:SetWidth(68); row.why:SetWordWrap(false)
     row.tell = Btn(row, 56, 18, "Whisper", function() if row.c then G.Tell(row.c) end end); row.tell:SetPoint("LEFT", COL.tell, 0)
     row.inv = Btn(row, 46, 18, "Invite", function() if row.c then G.Approve(row.c) end end); row.inv:SetPoint("LEFT", COL.inv, 0)
     row.both = Btn(row, 56, 18, "Both", function() if row.c then G.WhisperInvite(row.c) end end); row.both:SetPoint("LEFT", COL.both, 0)
@@ -1228,10 +1227,10 @@ function G.Build()
 
   -- messages (editable): {name} {dungeon} {extra} {key} {need} {keyprio}
   local wl = Txt(f, "s", 0.6, 0.6, 0.6); wl:SetPoint("BOTTOMLEFT", 12, 72); wl:SetText("Whisper")
-  G.wBox = Box(f, 720, function() return G.DB().wtpl or G.DEF_W end, function(v) G.DB().wtpl = (v ~= "" and v ~= G.DEF_W) and v or nil end)
+  G.wBox = Box(f, 840, function() return G.DB().wtpl or G.DEF_W end, function(v) G.DB().wtpl = (v ~= "" and v ~= G.DEF_W) and v or nil end)
   G.wBox:SetPoint("BOTTOMLEFT", 70, 68)
   G.wReset = Btn(f, 50, 18, "Reset", function() G.DB().wtpl = nil; G.wBox.Reload(); G.Dirty() end); G.wReset:SetPoint("LEFT", G.wBox, "RIGHT", 4, 0)
-  G.preview = Txt(f, "s", 0.55, 0.75, 1); G.preview:SetPoint("BOTTOMLEFT", 12, 42); G.preview:SetWidth(840); G.preview:SetWordWrap(false)
+  G.preview = Txt(f, "s", 0.55, 0.75, 1); G.preview:SetPoint("BOTTOMLEFT", 12, 42); G.preview:SetWidth(960); G.preview:SetWordWrap(false)
 
   -- actions
   G.wsBtn = Btn(f, 170, 22, "", function() G.WhisperSelected() end); G.wsBtn:SetPoint("BOTTOMLEFT", 12, 12)
@@ -1333,7 +1332,7 @@ function G.Fill()
       row.class:SetText(ClassText(c.class))
       local gtxt, stxt, etxt = G.GearCell(c)
       row.gear:SetText(gtxt); row.gs:SetText(G.GSText(c)); row.stat:SetText(stxt); row.ep:SetText(etxt)
-      row.msg:SetText(c.msg or c.reply or "")
+      row.msg:SetText(c.note and G.Unreadable(c.note) and "|cff777777note can't be shown|r" or c.note or ("|cff777777" .. (c.msg or c.reply or "") .. "|r"))
       row.why:SetText(G.StatusText(c) or c.why or "")
       local inGroup = G.Members()[c.name] and true or false
       row.chk:SetShown(not inGroup); if inGroup then c.sel = nil end

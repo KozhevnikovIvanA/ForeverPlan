@@ -411,6 +411,66 @@ function G.ItemLevel(c)
   return v
 end
 
+-- GearScore (the GearScoreLite formula, as the GearScore Forever addon shows it): each item scores by item
+-- level, quality and slot. Worked out from the looked-up items, so it is there before anyone is invited.
+local GS_SLOT = {
+  INVTYPE_HEAD = 1, INVTYPE_CHEST = 1, INVTYPE_ROBE = 1, INVTYPE_LEGS = 1,
+  INVTYPE_SHOULDER = 0.75, INVTYPE_WAIST = 0.75, INVTYPE_FEET = 0.75, INVTYPE_HAND = 0.75,
+  INVTYPE_NECK = 0.5625, INVTYPE_WRIST = 0.5625, INVTYPE_FINGER = 0.5625, INVTYPE_CLOAK = 0.5625, INVTYPE_TRINKET = 0.5625,
+  INVTYPE_2HWEAPON = 2, INVTYPE_WEAPON = 1, INVTYPE_WEAPONMAINHAND = 1, INVTYPE_WEAPONOFFHAND = 1, INVTYPE_SHIELD = 1, INVTYPE_HOLDABLE = 1,
+  INVTYPE_RANGED = 0.3164, INVTYPE_RANGEDRIGHT = 0.3164, INVTYPE_THROWN = 0.3164, INVTYPE_RELIC = 0.3164,
+}
+local GS_HUNTER = {   -- a hunter's ranged weapon counts most, the melee ones little
+  INVTYPE_2HWEAPON = 0.3164, INVTYPE_WEAPON = 0.3164, INVTYPE_WEAPONMAINHAND = 0.3164, INVTYPE_WEAPONOFFHAND = 0.3164, INVTYPE_HOLDABLE = 0.3164,
+  INVTYPE_RANGED = 5.3224, INVTYPE_RANGEDRIGHT = 5.3224,
+}
+function G.GSItem(lvl, q, loc, hunter)
+  local mod = GS_SLOT[loc or ""]
+  if not mod then return 0 end
+  local a, b, scale = 8, 2, 1                                                              -- green
+  if q >= 4 and q <= 6 then a, b = 0.25, 1.6275; if q > 4 then scale = 1.3 end              -- epic, legendary
+  elseif q == 3 or q == 7 then a, b = 0.75, 1.8                                            -- rare
+  elseif q <= 1 then scale = 0.005 end                                                     -- white, grey: next to nothing
+  local v = math.max(0, math.floor((lvl - a) / b * 1.8618 * mod * scale))
+  return hunter and GS_HUNTER[loc] and v * GS_HUNTER[loc] or v
+end
+G.gsCache = {}
+function G.GS(c)
+  local e = G.GearOf(c)
+  if not e or type(e.ids) ~= "string" or e.ids == "" then return nil end
+  local hunter = c.class == "HUNTER"
+  local key = (hunter and "h" or "") .. e.ids
+  if G.gsCache[key] then return G.gsCache[key] end
+  local gii = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+  if not gii then return nil end
+  local sum, missing, two = 0, false, {}
+  for id in e.ids:gmatch("%d+") do
+    id = tonumber(id)
+    local _, _, q, lvl, _, _, _, _, loc = gii(id)
+    if isSecret(q) or isSecret(lvl) or isSecret(loc) then q = nil end
+    if q and lvl then
+      -- the lookup lists a two-hander twice for the average item level; its slot weight here is already 2
+      if not (loc == "INVTYPE_2HWEAPON" and two[id]) then sum = sum + G.GSItem(lvl, q, loc, hunter) end
+      if loc == "INVTYPE_2HWEAPON" then two[id] = true end
+    else
+      missing = true
+      if C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, id) end
+    end
+  end
+  if missing then return nil, true end
+  G.gsCache[key] = math.floor(sum)
+  return G.gsCache[key]
+end
+-- same color steps as GearScore Forever, which widens them when it sees a very high score
+local GS_COL = { "|cff8c8c8c", "|cffffffff", "|cff1eff00", "|cff0091ff", "|cffb048f8", "|cffff8000" }
+function G.GSText(c)
+  local v, loading = G.GS(c)
+  if not v then return loading and "|cff888888..|r" or "" end
+  local best = type(GearscoreForeverDB) == "table" and tonumber(GearscoreForeverDB.maxScoreSeen) or 0
+  local step = math.min(325, math.max(200, math.ceil(best / 5.5 / 25) * 25))
+  return GS_COL[math.max(1, math.min(6, math.ceil(v / step)))] .. v .. "|r"
+end
+
 -- the main stat for the role, as a plain number
 function G.MainStat(c, role)
   local e = G.GearOf(c)
@@ -832,7 +892,7 @@ function G.GearTip(c)
   local p, k, e = G.GearScore(c)
   if p then
     local il = G.ItemLevel(c)
-    GameTooltip:AddLine(("Avg item level %s (%s needs ~%d); looked up %s ago: %d epic, %d rare, %d green"):format(il and ("%.1f"):format(il) or "loading", G.T().name, G.T().ilvl or 58, ago(e.t),
+    GameTooltip:AddLine(("GearScore %s, avg item level %s (%s needs ~%d); looked up %s ago: %d epic, %d rare, %d green"):format(tostring(G.GS(c) or "loading"), il and ("%.1f"):format(il) or "loading", G.T().name, G.T().ilvl or 58, ago(e.t),
       tonumber(e.ep) or 0, tonumber(e.ra) or 0, tonumber(e.un) or 0), 1, 0.82, 0, true)
     local parts = {}
     for _, kv in ipairs(GEAR_KEYS[k]) do local x = tonumber(e[kv[1]]); if x and x ~= 0 then parts[#parts + 1] = kv[2] .. " " .. math.floor(x + 0.5) end end
@@ -978,7 +1038,7 @@ function G.Build()
   end
 
   -- ranked list: columns
-  local COL = { chk = 0, role = 24, name = 108, class = 258, gear = 326, stat = 380, ep = 456, note = 490, why = 604, tell = 654, inv = 712 }
+  local COL = { chk = 0, role = 24, name = 108, class = 258, gear = 326, gs = 374, stat = 412, ep = 482, note = 512, why = 604, tell = 654, inv = 712 }
   local lh = Txt(f, "s", 1, 0.82, 0); lh:SetPoint("TOPLEFT", 12, -204); lh:SetText("Candidates")
   local function Filter(key, label, x, tip)
     local cb = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate"); cb:SetSize(20, 20); cb:SetPoint("TOPLEFT", x, -199)
@@ -1010,7 +1070,7 @@ function G.Build()
   G.gearT = Txt(f, "s", 0.8, 0.8, 0.8); G.gearT:SetPoint("TOPRIGHT", -14, -204); G.gearT:SetWidth(240); G.gearT:SetJustifyH("RIGHT"); G.gearT:SetWordWrap(false)
   local hdr = CreateFrame("Frame", nil, f); hdr:SetSize(760, 18); hdr:SetPoint("TOPLEFT", 12, -220)
   local hbg = hdr:CreateTexture(nil, "BACKGROUND"); hbg:SetAllPoints(); hbg:SetColorTexture(1, 1, 1, 0.08)
-  for _, h in ipairs({ { "role", "Role (click)" }, { "name", "Name" }, { "class", "Class" }, { "gear", "Avg ilvl" }, { "stat", "Main stat" }, { "ep", "Epic" }, { "note", "Listing" }, { "why", "Why" } }) do
+  for _, h in ipairs({ { "role", "Role (click)" }, { "name", "Name" }, { "class", "Class" }, { "gear", "Avg ilvl" }, { "gs", "GS" }, { "stat", "Main stat" }, { "ep", "Epic" }, { "note", "Listing" }, { "why", "Why" } }) do
     local t = Txt(hdr, "s", 0.7, 0.7, 0.7); t:SetPoint("LEFT", COL[h[1]] + 2, 0); t:SetText(h[2])
   end
   G.listEmpty = Txt(f, "s", 0.55, 0.55, 0.55); G.listEmpty:SetPoint("TOPLEFT", 14, -246); G.listEmpty:SetWidth(740); G.listEmpty:SetJustifyV("TOP")
@@ -1031,9 +1091,10 @@ function G.Build()
     row.name = Txt(row, "m"); row.name:SetPoint("LEFT", COL.name, 0); row.name:SetWidth(146); row.name:SetWordWrap(false)
     row.class = Txt(row, "s"); row.class:SetPoint("LEFT", COL.class, 0); row.class:SetWidth(66); row.class:SetWordWrap(false)
     row.gear = Txt(row, "m"); row.gear:SetPoint("LEFT", COL.gear, 0); row.gear:SetWidth(44); row.gear:SetJustifyH("RIGHT"); row.gear:SetWordWrap(false)
-    row.stat = Txt(row, "s"); row.stat:SetPoint("LEFT", COL.stat, 0); row.stat:SetWidth(72); row.stat:SetJustifyH("RIGHT"); row.stat:SetWordWrap(false)
+    row.gs = Txt(row, "m"); row.gs:SetPoint("LEFT", COL.gs, 0); row.gs:SetWidth(34); row.gs:SetJustifyH("RIGHT"); row.gs:SetWordWrap(false)
+    row.stat = Txt(row, "s"); row.stat:SetPoint("LEFT", COL.stat, 0); row.stat:SetWidth(68); row.stat:SetJustifyH("RIGHT"); row.stat:SetWordWrap(false)
     row.ep = Txt(row, "s", 0.64, 0.21, 0.93); row.ep:SetPoint("LEFT", COL.ep, 0); row.ep:SetWidth(28); row.ep:SetJustifyH("CENTER")
-    row.msg = Txt(row, "s", 0.78, 0.78, 0.78); row.msg:SetPoint("LEFT", COL.note, 0); row.msg:SetWidth(110); row.msg:SetWordWrap(false)
+    row.msg = Txt(row, "s", 0.78, 0.78, 0.78); row.msg:SetPoint("LEFT", COL.note, 0); row.msg:SetWidth(88); row.msg:SetWordWrap(false)
     row.why = Txt(row, "s", 0.55, 0.85, 0.55); row.why:SetPoint("LEFT", COL.why, 0); row.why:SetWidth(48); row.why:SetWordWrap(false)
     row.tell = Btn(row, 56, 18, "Whisper", function() if row.c then G.Tell(row.c) end end); row.tell:SetPoint("LEFT", COL.tell, 0)
     row.inv = Btn(row, 46, 18, "Invite", function() if row.c then G.Approve(row.c) end end); row.inv:SetPoint("LEFT", COL.inv, 0)
@@ -1173,7 +1234,7 @@ function G.Fill()
       row.roleT:SetText(RoleText(c.role) .. (c.roleGear and "|cffaaaaaa*|r" or "") .. extra)
       row.class:SetText(ClassText(c.class))
       local gtxt, stxt, etxt = G.GearCell(c)
-      row.gear:SetText(gtxt); row.stat:SetText(stxt); row.ep:SetText(etxt)
+      row.gear:SetText(gtxt); row.gs:SetText(G.GSText(c)); row.stat:SetText(stxt); row.ep:SetText(etxt)
       row.msg:SetText(c.msg or c.reply or "")
       row.why:SetText(c.why or "")
       row:Show()

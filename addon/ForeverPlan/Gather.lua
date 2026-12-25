@@ -552,45 +552,30 @@ function G.StatusText(c)
   if st == "whispered" then return "|cff59d9ffwhispered|r" end
   if st == "expired" or st == "noreply" then return "|cffaaaaaano answer|r" end
 end
--- remember where they stood when first contacted, so the list doesn't jump
-local function Freeze(c) if not c.fscore then c.fscore, c.fwhy = c.score or 0, c.why end end
+-- remember why they were picked when first contacted
+local function Freeze(c) c.fwhy = c.fwhy or c.why end
 
+-- Order: key holders first while one is needed, then people listed for this instance, then GearScore, best first.
+-- Roles that are already full go below everyone, and people who are settled (joined, said no) to the bottom.
+-- No gear data yet = GearScore 0, so they come last in their part of the list.
 function G.Score(c, need, keyUnmet)
-  local why = {}
-  if G.Contacted(c) then
-    if DONE[c.state] then return -5000 + (c.fscore or 0), c.fwhy or "" end
-    return c.fscore or 0, c.fwhy or ""
-  end
+  local gs = G.GS(c)
+  local s = 1 + (gs or 0) + ((c.src or 0) >= 2 and 2000 or 0) + ((keyUnmet and c.key) and 10000 or 0)
+  if G.Contacted(c) then return DONE[c.state] and s - 50000 or s, c.fwhy or "" end
   if c.state ~= "new" and c.state ~= "noreply" then return nil end
   local h = G.DB().hist[c.name]
   if G.DB().black[c.name] then return nil end
   if h and h.o == "declined" and time() - h.t < 20 * 3600 then return nil end
   if G.Members()[c.name] then return nil end
-  local s = 0
-  if keyUnmet and c.key then s = s + 1000; why[#why + 1] = "key" end
-  local r = c.role
-  local slots = G.Slots()
-  if r and need[r] and need[r] > 0 then
-    -- open share of the role, plus a fixed bonus because tanks and healers are the hard slots to fill
-    s = s + 100 * need[r] / math.max(1, slots[r]) + ({ tank = 40, heal = 30, dps = 0 })[r]; why[#why + 1] = "need " .. ROLE_LABEL[r]
-  elseif r then
-    s = s - 500; why[#why + 1] = ROLE_LABEL[r] .. " full"
-  end
-  local il = G.ItemLevel(c)
-  if il then
-    local ref = G.T().ilvl or 58
-    s = s + math.max(-60, math.min(60, math.floor((il - ref) * 10))); why[#why + 1] = "ilvl " .. il
-  else
-    local gp = G.GearScore(c, r)
-    if gp then s = s + math.floor((gp - 50) * 1.2); why[#why + 1] = "gear " .. gp .. "%" end
-  end
-  s = s + (({ [0] = 0, 15, 40, 60 })[c.src or 1] or 0)
+  local why, r = {}, c.role
+  if keyUnmet and c.key then why[#why + 1] = "key" end
+  if r and need[r] and need[r] > 0 then why[#why + 1] = "need " .. ROLE_LABEL[r]
+  elseif r then s = s - 20000; why[#why + 1] = ROLE_LABEL[r] .. " full" end
+  why[#why + 1] = gs and ("GS " .. gs) or "no gear data"
   if c.src == 3 then why[#why + 1] = "whispered you" elseif c.src == 2 then why[#why + 1] = "listed for this" elseif c.src == 1 then why[#why + 1] = "listed, other" end
   local age = (time() - (c.last or time())) / 60
-  s = s - math.min(30, age)
   if age > 15 then why[#why + 1] = math.floor(age) .. "m old" end
-  if c.state == "noreply" then s = s - 40; why[#why + 1] = "no reply" end
-  if h and h.o == "joined" then s = s + 10; why[#why + 1] = "ran before" end
+  if h and h.o == "joined" then why[#why + 1] = "ran before" end
   return s, table.concat(why, ", ")
 end
 
@@ -634,7 +619,7 @@ function G.Rank()
     if s then c.score, c.why = s, why; list[#list + 1] = c end
     end
   end
-  table.sort(list, function(a, b) return a.score > b.score end)
+  table.sort(list, function(a, b) if a.score ~= b.score then return a.score > b.score end return a.name < b.name end)
   G.order = list
   return list
 end
@@ -1173,7 +1158,7 @@ function G.Build()
   G.gearT = Txt(f, "s", 0.8, 0.8, 0.8); G.gearT:SetPoint("TOPRIGHT", -14, -204); G.gearT:SetWidth(170); G.gearT:SetJustifyH("RIGHT"); G.gearT:SetWordWrap(false)
   local hdr = CreateFrame("Frame", nil, f); hdr:SetSize(840, 18); hdr:SetPoint("TOPLEFT", 12, -220)
   local hbg = hdr:CreateTexture(nil, "BACKGROUND"); hbg:SetAllPoints(); hbg:SetColorTexture(1, 1, 1, 0.08)
-  for _, h in ipairs({ { "role", "Role (click)" }, { "name", "Name" }, { "class", "Class" }, { "gear", "Avg ilvl" }, { "gs", "GS" }, { "stat", "Main stat" }, { "ep", "Epic" }, { "note", "Listing" }, { "why", "Status / why" } }) do
+  for _, h in ipairs({ { "role", "Role (click)" }, { "name", "Name" }, { "class", "Class" }, { "gear", "Avg ilvl" }, { "gs", "GS v" }, { "stat", "Main stat" }, { "ep", "Epic" }, { "note", "Listing" }, { "why", "Status / why" } }) do
     local t = Txt(hdr, "s", 0.7, 0.7, 0.7); t:SetPoint("LEFT", COL[h[1]] + 2, 0); t:SetText(h[2])
   end
   G.listEmpty = Txt(f, "s", 0.55, 0.55, 0.55); G.listEmpty:SetPoint("TOPLEFT", 14, -246); G.listEmpty:SetWidth(740); G.listEmpty:SetJustifyV("TOP")
@@ -1225,7 +1210,7 @@ function G.Build()
       end
       G.GearTip(s.c)
       if s.c.reply then GameTooltip:AddLine("Replied: " .. s.c.reply, 0.6, 1, 0.6, true) end
-      GameTooltip:AddLine("Score " .. math.floor(s.c.fscore or s.c.score or 0) .. ": " .. (s.c.why or ""), 0.6, 0.6, 0.6, true)
+      GameTooltip:AddLine("Why here: " .. (s.c.why or ""), 0.6, 0.6, 0.6, true)
       GameTooltip:AddLine("Will be sent: " .. G.WhisperText(s.c), 0.6, 0.8, 1, true)
       GameTooltip:Show()
     end)

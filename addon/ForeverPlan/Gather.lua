@@ -1350,7 +1350,8 @@ function G.Fill()
   for _, c in pairs(G.cands) do if not G.GearOf(c) then miss = miss + 1 end end
   local asked = g.gearAskT and time() - g.gearAskT < 300
   -- after "Get gear" the lookup needs a few seconds from this reload; count them down, then light the button
-  local wait = asked and math.ceil(3 + miss / 25 - (GetTime() - (G.loadT or 0))) or 0
+  local need = IsMacClient and IsMacClient() and 1 + miss / 40 or 3 + miss / 25     -- the Mac's lookup is faster than the PC's
+  local wait = asked and math.ceil(need - (GetTime() - (G.loadT or 0))) or 0
   if not asked then g.gearAskT = nil end
   if miss == 0 then g.gearAskT = nil; G.gearBtn:SetText("|cff66ff66Gear up to date|r")
   elseif asked and wait > 0 then G.gearBtn:SetText(("Looking up %d... %ds"):format(miss, wait))

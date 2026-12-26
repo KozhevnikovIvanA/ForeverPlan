@@ -33,6 +33,7 @@ class Fake(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
     def do_POST(self):
+        self.rfile.read(int(self.headers['Content-Length'] or 0))        # unread, macOS may reset the connection
         ok = 'Basic ' + base64.b64encode(b'a' * 32 + b':' + b'b' * 32).decode() == self.headers['Authorization']
         self.send_response(200 if ok else 401); self.end_headers(); self.wfile.write(b'{"access_token":"T","expires_in":86400}')
 

@@ -210,11 +210,14 @@ def reason(e):
 
 def ask(text, hidden):
     """one value, in a window on this Mac (never printed)"""
-    r = subprocess.run(['osascript', '-e', 'text returned of (display dialog "%s" default answer "" with title "ForeverPlan"%s giving up after 1800)'
-                        % (text, ' with hidden answer' if hidden else '')], capture_output=True, text=True)
-    if r.returncode or not r.stdout.strip():
-        sys.exit('nothing was entered')
-    return r.stdout.strip()
+    script = ('set r to display dialog "%s" default answer "" with title "ForeverPlan"%s giving up after 1800\n'
+              'if gave up of r then error "timeout"\nreturn text returned of r' % (text, ' with hidden answer' if hidden else ''))
+    while True:
+        r = subprocess.run(['osascript', '-e', script], capture_output=True, text=True)
+        if r.returncode:
+            sys.exit('the window was cancelled or timed out')
+        if re.fullmatch(r'[A-Za-z0-9]{16,}', r.stdout.strip()):
+            return r.stdout.strip()                               # anything else, such as an Enter meant for the game: ask again
 
 
 def key(c):

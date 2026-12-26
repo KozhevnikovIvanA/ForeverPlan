@@ -34,6 +34,8 @@ Each makes a backup of the current addon folder first. Add `--adopt` (Mac) or `-
 that differ from GitHub. Without it they are kept, and the addon is not updated.
 Quit and restart WoW once, because the addon has new files.
 
+The Battle.net key can also be typed on the MacBook, when it reaches the mini through Tailscale: `python3 sync/fp_client.py key`.
+
 **4. Leave the PC on until its log says `0 left`**: it uploads the auction snapshots it has collected. The mini then builds its
 database from them, which can take an hour. When `python3 sync/fp_mini.py status` on the mini shows a recent poll, stop the old tracking on the PC:
 ```
@@ -62,6 +64,8 @@ If the PC is shut down within seconds of logging out, its last session is sent t
 Away from home nothing is lost: the helper sends everything once the mini is reachable again.
 
 - **Merged:** auction mails, posts, crafts, deposits, recipes, bank, and the settings listed above (the last change wins).
+- **Gear in the Gather panel:** press Get gear, and press it again when it says "Load gear". On the MacBook the mini does the lookup
+  (it needs the Battle.net key), so the PC can be off. The PC still uses its own `api/fp_gear.ps1`.
 - **Not merged:** window positions, and market data recorded in game (only the recording client saves that, `/fp client`).
 - **Addon updates:** the mini follows `main`. Helpers install an update while WoW is closed, and never over a file changed by hand.
 - `/fp sync` in game, `fp_mini.py status`, `fp_client.py status` and `fp_client.ps1 -Status` show the state.

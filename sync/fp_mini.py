@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path[:0] = [HERE, os.path.join(REPO, 'tools', 'fpdb')]
-import ah_poll, fpdb, luasv, play
+import ah_poll, fpdb, gear, luasv, play
 
 PORT = 8765
 DATA = os.path.expanduser(os.environ.get('FP_DATA', '~/ForeverPlanData'))
@@ -53,6 +53,8 @@ class Mini:
         self.market_t = 0
         self.info = {'started': int(time.time())}
         self.addon, self.addon_t = {}, 0
+        self.poller = ah_poll.Poller(DATA, log.info)
+        self.gear = gear.Gear(DATA, self.poller, log.info)
 
     # ---------------------------------------------------------------- requests
     def token(self):
@@ -235,9 +237,9 @@ class Mini:
         return True
 
     def poll_loop(self):
-        poller, last_pull = ah_poll.Poller(DATA, log.info), 0
+        last_pull = 0
         while True:
-            for name, job in (('poll', poller.poll), ('code', self.pull_code)):
+            for name, job in (('poll', self.poller.poll), ('code', self.pull_code)):
                 if name == 'code' and time.time() - last_pull < PULL_S:
                     continue
                 if name == 'code':
@@ -327,6 +329,13 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     b = None
                 return self.reply(404, {'error': 'no such file'}) if b is None else self.reply(200, b, sha(b))
+            if (method, u.path) == ('POST', '/v1/gear'):
+                if not os.path.exists(p('client_key.txt')):
+                    return self.reply(503, {'error': 'no Battle.net key on the Mac mini yet'})
+                return self.reply(200, self.mini.gear.lookup(body.decode().split(';')).encode())
+            if (method, u.path) == ('POST', '/v1/key'):
+                save_key(body.decode())
+                return self.reply(200, {'ok': True})
             if (method, u.path) == ('GET', '/v1/raw'):
                 return self.reply(200, '\n'.join(self.mini.raw_names()).encode())
             if (method, u.path) == ('POST', '/v1/raw'):
@@ -379,15 +388,23 @@ def ask(text, hidden):
     return r.stdout.strip()
 
 
+def save_key(text):
+    """keep the Battle.net key, once Battle.net has accepted it"""
+    try:
+        ah_poll.Poller(DATA, log.info).new_token(*ah_poll.parse_key(text))
+    except RuntimeError as e:
+        raise ValueError(str(e)) from None
+    ah_poll.write_atomic(p('client_key.txt'), text.encode(), 0o600)
+    log.info('Battle.net key saved')
+
+
 def key():
     where = 'Battle.net %s (the same as on the Windows PC, or from develop.battle.net/access/clients)'
     cid = ask(where % 'client ID', False)
     text = 'client id: %s\nclient secret: %s\n' % (cid, ask(where % 'client secret', True))
-    ah_poll.parse_key(text)
-    ah_poll.write_atomic(p('client_key.txt'), text.encode(), 0o600)
     try:
-        ah_poll.Poller(DATA, print).token(force=True)
-    except RuntimeError as e:
+        save_key(text)
+    except ValueError as e:
         sys.exit(str(e))
     print('Battle.net accepted the key; the first prices arrive within 5 minutes')
 

@@ -3,12 +3,14 @@
 
   python3 sync/fp_client.py setup --server http://MINI.local:8765 --pair CODE [--adopt] [--wait SECONDS]
   python3 sync/fp_client.py once | run | status | uninstall
+  python3 sync/fp_client.py key        asks for the Battle.net key in two windows and sends it to the Mac mini
 
 After every /reload or logout it sends ForeverPlan's saved data to the Mac mini, and it keeps SyncData.lua (what the
 other machine recorded) and Market.lua fresh in the addon folder; the game reads them at the next /reload or login.
+Names the Gather panel asks about are looked up by the Mac mini within seconds and written to GatherGear.lua.
 Addon code is replaced only while WoW is closed, and never over a file that was changed by hand on this machine.
 """
-import argparse, datetime, gzip, hashlib, json, os, plistlib, shutil, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import argparse, datetime, gzip, hashlib, ipaddress, json, os, plistlib, re, shutil, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser(os.environ.get('FP_CLIENT_HOME', '~/Library/Application Support/ForeverPlanSync'))
@@ -16,7 +18,7 @@ CONF, STATE, LOG = (os.path.join(HOME, n) for n in ('client.json', 'state.json',
 LABEL = 'local.foreverplan.client'
 PLIST = os.path.expanduser('~/Library/LaunchAgents/%s.plist' % LABEL)
 GAME = '/Applications/World of Warcraft/_forever_'
-EVERY = 20
+EVERY, PULL_EVERY, RETRY = 1, 60, 40        # seconds
 
 
 def log(msg):
@@ -66,6 +68,7 @@ class Client:
         if not self.c.get('server'):
             sys.exit('not set up yet: run setup first')
         self.addon = os.path.join(self.c['game'], 'Interface', 'AddOns', 'ForeverPlan')
+        self.gear_stamp = None
 
     def call(self, path, body=None, **q):
         url = '%s%s?%s' % (self.c['server'].rstrip('/'), path, urllib.parse.urlencode(dict(q, client=self.c['name'])))
@@ -101,6 +104,25 @@ class Client:
         save(STATE, self.s)
         log('sent saved data (%d KB), %s new records' % (len(text) // 1024, r.get('added')))
 
+    def gear(self):
+        """look up the gear of the names in the newest saved data (Gather panel, "Get gear")"""
+        f = self.saved_file()
+        if not f:
+            return
+        st = os.stat(f)
+        stamp = [st.st_mtime_ns, st.st_size]
+        if self.gear_stamp == stamp or time.time() - st.st_mtime < 0.7:
+            return
+        with open(f, encoding='utf-8', errors='replace') as h:
+            m = re.search(r'\["gearReq"\]\s*=\s*"((?:[^"\\]|\\.)*)"', h.read())
+        if m and m[1]:
+            try:
+                write(os.path.join(self.addon, 'GatherGear.lua'), self.call('/v1/gear', m[1].encode()))
+                log('gear data updated')
+            except urllib.error.HTTPError as e:
+                log('gear lookup: ' + reason(e))              # the next /reload asks again
+        self.gear_stamp = stamp
+
     def pull(self, adopt=False):
         man = json.loads(self.call('/v1/manifest'))
         for name, want in man['data'].items():
@@ -108,7 +130,7 @@ class Client:
             if file_sha(f) != want:
                 write(f, self.call('/v1/file', name=name))
                 log('updated ' + name)
-        gear = os.path.join(self.addon, 'GatherGear.lua')         # the .toc lists it, but only the PC's gear lookup writes it
+        gear = os.path.join(self.addon, 'GatherGear.lua')         # the .toc lists it, so the game wants it to exist
         if not os.path.exists(gear):
             write(gear, b'-- No gear lookups on this machine yet.\n')
         todo = {n: h for n, h in man['addon'].items() if file_sha(os.path.join(self.addon, n)) != h}
@@ -139,16 +161,27 @@ class Client:
         save(STATE, self.s)
 
     def once(self, adopt=False):
+        self.gear()
         self.push()
         self.pull(adopt)
 
+    def gear_loop(self):                                          # on its own, so that a long upload doesn't hold it up
+        while True:
+            try:
+                self.gear()
+                time.sleep(EVERY)
+            except (OSError, ValueError):                         # run() reports that the mini is away
+                time.sleep(5)
+
     def run(self):
-        err, n = None, 0
+        threading.Thread(target=self.gear_loop, daemon=True).start()
+        err, pulled = None, 0
         while True:
             try:
                 self.push()
-                if n % 3 == 0:
+                if time.time() - pulled > PULL_EVERY:
                     self.pull()
+                    pulled = time.time()
                 if err:
                     log('connected again')
                 err = None
@@ -156,9 +189,37 @@ class Client:
                 if str(e) != err:
                     err = str(e)
                     log('cannot sync now: ' + err)
-                time.sleep(40)
-            n += 1
+                time.sleep(RETRY)
             time.sleep(EVERY)
+
+
+def reason(e):
+    try:
+        return json.load(e)['error']
+    except (OSError, ValueError, KeyError):
+        return 'HTTP %d' % e.code
+
+
+def ask(text, hidden):
+    """one value, in a window on this Mac (never printed)"""
+    r = subprocess.run(['osascript', '-e', 'text returned of (display dialog "%s" default answer "" with title "ForeverPlan"%s giving up after 1800)'
+                        % (text, ' with hidden answer' if hidden else '')], capture_output=True, text=True)
+    if r.returncode or not r.stdout.strip():
+        sys.exit('nothing was entered')
+    return r.stdout.strip()
+
+
+def key(c):
+    ip = ipaddress.ip_address(socket.gethostbyname(urllib.parse.urlparse(c.c['server']).hostname))
+    if not ip.is_loopback and ip not in ipaddress.ip_network('100.64.0.0/10'):
+        sys.exit('The Mac mini is not reached through Tailscale here, so the key would travel unencrypted. Use "fp_mini.py key" on the Mac mini.')
+    where = 'Battle.net %s, from develop.battle.net/access/clients. It goes to the Mac mini and nowhere else.'
+    text = 'client id: %s\nclient secret: %s\n' % (ask(where % 'client ID', False), ask(where % 'client secret', True))
+    try:
+        c.call('/v1/key', text.encode())
+    except urllib.error.HTTPError as e:
+        sys.exit(reason(e))
+    print('Battle.net accepted the key')
 
 
 def get_token(server, code, wait):
@@ -214,7 +275,7 @@ def setup(a):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('cmd', choices=('setup', 'once', 'run', 'status', 'uninstall'))
+    ap.add_argument('cmd', choices=('setup', 'key', 'once', 'run', 'status', 'uninstall'))
     ap.add_argument('--server')
     ap.add_argument('--pair', help='the one-time code from the Mac mini')
     ap.add_argument('--wait', type=int, default=0, help='keep trying for this many seconds')
@@ -235,6 +296,8 @@ def main():
         c = Client()
         print(json.dumps(json.loads(c.call('/v1/status')), indent=1))
         print('kept local files:', c.s.get('held') or 'none', '  update waiting for WoW to close:', bool(c.s.get('waiting')))
+    elif a.cmd == 'key':
+        key(Client())
     elif a.cmd == 'once':
         Client().once(a.adopt)
     else:

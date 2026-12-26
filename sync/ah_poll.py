@@ -57,7 +57,9 @@ class Poller:
         if not force and t.get('expires', 0) > time.time() + 300:
             return t['access_token']
         with open(os.path.join(self.dir, 'client_key.txt'), encoding='utf-8-sig') as f:
-            cid, secret = parse_key(f.read())
+            return self.new_token(*parse_key(f.read()))
+
+    def new_token(self, cid, secret):
         req = urllib.request.Request(self.token_url, data=b'grant_type=client_credentials', headers={
             'Authorization': 'Basic ' + base64.b64encode(('%s:%s' % (cid, secret)).encode()).decode()})
         try:

@@ -1,5 +1,5 @@
 """python3 sync/tests/test_sync.py : the server, the poller and the Mac client together, against a fake Battle.net and fake game folders"""
-import gzip, hashlib, http.server, json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import base64, gzip, hashlib, http.server, json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TMP = tempfile.mkdtemp(prefix='fpsync')
@@ -22,17 +22,27 @@ for cut in ('A = {', 'A = {1, "x', 'A = os.exit()'):
 # ---- poller against a fake Battle.net
 LM = {'v': 'Sat, 26 Dec 2026 20:13:26 GMT'}
 hits = []
+GEAR = {'equipped_items': [
+    {'item': {'id': 11}, 'slot': {'type': 'MAIN_HAND'}, 'inventory_type': {'type': 'TWOHWEAPON'}, 'quality': {'type': 'EPIC'}, 'name': 'The "Staff"',
+     'stats': [{'type': {'type': 'INTELLECT'}, 'value': 20}, {'type': {'type': 'SPELL_POWER'}, 'value': 30}], 'enchantments': [{'display_string': 'Healing Spells +55'}]},
+    {'item': {'id': 12}, 'slot': {'type': 'HEAD'}, 'inventory_type': {'type': 'HEAD'}, 'quality': {'type': 'RARE'}, 'name': 'Hat', 'armor': {'value': 70},
+     'spells': [{'description': 'Equip: Restores 4 mana per 5 sec.'}]}]}
 
 
 class Fake(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
     def do_POST(self):
-        self.send_response(200); self.end_headers(); self.wfile.write(b'{"access_token":"T","expires_in":86400}')
+        ok = 'Basic ' + base64.b64encode(b'a' * 32 + b':' + b'b' * 32).decode() == self.headers['Authorization']
+        self.send_response(200 if ok else 401); self.end_headers(); self.wfile.write(b'{"access_token":"T","expires_in":86400}')
 
     def do_GET(self):
         hits.append(self.path)
         assert self.headers['Authorization'] == 'Bearer T'
+        if '/profile/' in self.path:
+            found = self.path.startswith('/profile/wow/character/ann-lee/equipment?namespace=profile-forever-eu')
+            self.send_response(200 if found else 404); self.end_headers()
+            self.wfile.write(json.dumps(GEAR).encode() if found else b'{}'); return
         if self.headers.get('If-Modified-Since') == LM['v']:
             self.send_response(304); self.end_headers(); return
         self.send_response(200); self.send_header('Last-Modified', LM['v']); self.end_headers()
@@ -127,6 +137,26 @@ assert [m['subj'] for m in got['pc']['sales']] == ['Auction successful: Oil'], g
 assert [p['id'] for p in got['mac']['posts']] == [5] and [p['id'] for p in got['pc']['posts']] == [6]           # nothing comes back to its source
 assert got['mac']['set']['trade']['v'] == {'floors': {13510: 7}} and not got['pc']['set']
 assert got['mac']['chars']['Evan']['recipes']['Alchemy']['list'][17637]['name'] == 'Flask'
+
+# ---- gear lookup: names in the saved data -> GatherGear.lua; answers are kept, unknown characters too
+fp_mini.ah_poll.TOKEN_URL, mini.poller.api, mini.poller.token_url = api + '/token', api, api + '/token'
+key = open(fp_mini.p('client_key.txt')).read()
+os.remove(fp_mini.p('client_key.txt'))
+gearfile = games['mac'] + '/Interface/AddOns/ForeverPlan/GatherGear.lua'
+sv = fp_client.Client.saved_file(client('mac'))
+mac['gather'] = {'gearReq': 'Ann-Lee;No-Body;Single'}
+open(sv, 'w').write('ForeverPlanDB = ' + luasv.dumps(mac) + '\n'); os.utime(sv, (now - 50, now - 50))
+c = client('mac'); c.gear(); assert 'chars' not in open(gearfile).read()                             # no key yet: nothing breaks
+Real = ah_poll.Poller
+ah_poll.Poller = lambda d, log: Real(d, log, api=api, token_url=api + '/token')
+assert req('/v1/key?client=mac', body=key.replace('b', 'c').encode()) == 400 and not os.path.exists(fp_mini.p('client_key.txt'))
+assert req('/v1/key?client=mac', body=key.encode()) == 200 and open(fp_mini.p('client_key.txt')).read() == key
+hits.clear(); c = client('mac'); c.gear()
+g = luasv.load(gearfile)['ForeverPlanGatherGear']['chars']
+assert {k: g['Ann-Lee'][k] for k in ('st', 'n', 'ep', 'ra', 'int', 'sp', 'heal', 'mp5', 'arm', 'ids', 'epics')} == {
+    'st': 200, 'n': 2, 'ep': 1, 'ra': 1, 'int': 20, 'sp': 30, 'heal': 85, 'mp5': 4, 'arm': 70, 'ids': '11,12,11', 'epics': 'The "Staff"'}, g
+assert g['No-Body']['st'] == 404 and g['Single']['st'] == 400 and len(hits) == 2
+c.gear_stamp = None; c.gear(); assert len(hits) == 2                                                 # everything known already
 
 # ---- the merged database
 assert mini.ingest_market() == 'ok'

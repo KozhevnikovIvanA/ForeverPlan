@@ -224,11 +224,16 @@ def key(c):
     where = 'Battle.net %s, from develop.battle.net/access/clients. Kept on this Mac and the Mac mini only.'
     text = 'client id: %s\nclient secret: %s\n' % (ask(where % 'client ID', False), ask(where % 'client secret', True))
     try:
-        c.call('/v1/key', text.encode())
-    except urllib.error.HTTPError as e:
-        sys.exit(reason(e))
+        ah_poll.Poller(HOME, log).new_token(*ah_poll.parse_key(text))
+    except (RuntimeError, ValueError, OSError) as e:
+        sys.exit(str(e))
     write(os.path.join(HOME, 'client_key.txt'), text.encode(), 0o600)
-    print('Battle.net accepted the key')
+    print('Battle.net accepted the key; gear lookups work from now on')
+    try:
+        c.call('/v1/key', text.encode())
+        print('sent to the Mac mini too')
+    except urllib.error.HTTPError as e:
+        sys.exit('the Mac mini did not take it: ' + reason(e))
 
 
 def get_token(server, code, wait):

@@ -108,6 +108,9 @@ class Client:
             if file_sha(f) != want:
                 write(f, self.call('/v1/file', name=name))
                 log('updated ' + name)
+        gear = os.path.join(self.addon, 'GatherGear.lua')         # the .toc lists it, but only the PC's gear lookup writes it
+        if not os.path.exists(gear):
+            write(gear, b'-- No gear lookups on this machine yet.\n')
         todo = {n: h for n, h in man['addon'].items() if file_sha(os.path.join(self.addon, n)) != h}
         mine = self.s.setdefault('addon', {})
         if adopt:                                                 # also when the update has to wait for WoW to close

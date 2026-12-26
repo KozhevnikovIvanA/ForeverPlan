@@ -118,6 +118,9 @@ def client(name):
 
 
 client('pc').once(); client('mac').once(); client('pc').once()
+toc = [x.strip() for x in open(os.path.join(games['mac'], 'Interface/AddOns/ForeverPlan/ForeverPlan.toc')) if x.strip() and x[0] != '#']
+missing = [x for x in toc if not os.path.exists(os.path.join(games['mac'], 'Interface/AddOns/ForeverPlan', x))]
+assert not missing, missing                               # the game reports an error for every listed file that isn't there
 got = {n: luasv.load(games[n] + '/Interface/AddOns/ForeverPlan/SyncData.lua')['ForeverPlan_Sync'] for n in games}
 assert [m['subj'] for m in got['mac']['sales']] == ['Auction successful: Belt'], got['mac']['sales']
 assert [m['subj'] for m in got['pc']['sales']] == ['Auction successful: Oil'], got['pc']['sales']

@@ -114,6 +114,8 @@ function Receive-Files([switch]$Replace) {
     $f = Join-Path $addon $n
     if ((Get-FileSha $f) -ne $data[$n]) { Write-Bytes $f (Invoke-Mini "/v1/file" $null @{ name = $n }); Log "updated $n" }
   }
+  $gear = Join-Path $addon "GatherGear.lua"                      # the .toc lists it, but only the gear lookup writes it
+  if (-not (Test-Path -LiteralPath $gear)) { [IO.File]::WriteAllText($gear, "-- No gear lookups on this machine yet.`n") }
   $code = To-Table $man.addon
   $mine = $script:S["addon"]
   $todo = @(); $held = @()

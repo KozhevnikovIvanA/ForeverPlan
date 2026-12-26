@@ -4,12 +4,13 @@ Runs on the playing machine (fp_client.py): looks up the equipped items of the n
 Battle.net profile API and returns GatherGear.lua. Answers are kept in gear_cache.json.
 Item levels are not looked up here: the addon reads them in the game.
 """
-import concurrent.futures, gzip, json, os, re, threading, time, urllib.error, urllib.parse, urllib.request
+import concurrent.futures, gzip, http.client, json, os, re, threading, time, urllib.parse
 
 import ah_poll
 
 OK_TTL, FRESH, ERR_TTL, KEEP = 24 * 3600, 600, 2 * 3600, 14 * 86400    # found: usable for a day, renewed after 10 min; not found; not asked about
 PARALLEL, MAX_NAMES, PARSE_VER = 12, 250, 4                   # 12 at once stays under Blizzard's 100 a second; raise PARSE_VER when the parsing changes
+CONNECT_S, ANSWER_S = 1.5, 6
 
 STAT = {
     'STAMINA': 'sta', 'INTELLECT': 'int', 'SPIRIT': 'spi', 'STRENGTH': 'str', 'AGILITY': 'agi',
@@ -144,24 +145,47 @@ def to_lua(chars, now):
 class Gear:
     def __init__(self, data_dir, poller, log):
         self.file, self.poller, self.log = os.path.join(data_dir, 'gear_cache.json'), poller, log
-        self.lock = threading.Lock()
+        self.lock, self.local = threading.Lock(), threading.local()
+
+    def connect(self):
+        """this thread's open connection. A new one for each request takes three times as long, and some of them hang."""
+        c = getattr(self.local, 'c', None)
+        if not c:
+            u = urllib.parse.urlparse(self.poller.api)
+            c = (http.client.HTTPSConnection if u.scheme == 'https' else http.client.HTTPConnection)(u.netloc, timeout=CONNECT_S)
+            c.connect()
+            c.sock.settimeout(ANSWER_S)
+            self.local.c = c
+        return c
 
     def fetch(self, name, token):
         """(HTTP status or 0, answer) of one character"""
         slug = urllib.parse.quote(re.sub(r'\s+', '-', name.strip()).lower(), safe='')
-        url = '%s/profile/wow/character/%s/equipment?namespace=profile-forever-%s&locale=en_GB' % (self.poller.api, slug, self.poller.region)
-        for attempt in (1, 2):
+        path = '/profile/wow/character/%s/equipment?namespace=profile-forever-%s&locale=en_GB' % (slug, self.poller.region)
+        code = 0
+        for attempt in range(3):
+            if code == 429:
+                time.sleep(1)
             try:
-                with urllib.request.urlopen(urllib.request.Request(url, headers={'Authorization': 'Bearer ' + token, 'Accept-Encoding': 'gzip'}), timeout=20) as r:
-                    body = r.read()
+                c = self.connect()
+                c.request('GET', path, headers={'Authorization': 'Bearer ' + token, 'Accept-Encoding': 'gzip'})
+                r = c.getresponse()
+                code, body = r.status, r.read()
+                if r.will_close:
+                    self.drop()
+                if code == 200:
                     return 200, json.loads(gzip.decompress(body) if r.headers.get('Content-Encoding') == 'gzip' else body)
-            except urllib.error.HTTPError as e:
-                code = e.code
-            except (OSError, ValueError, EOFError):
+            except (OSError, ValueError, EOFError, http.client.HTTPException):
                 code = 0
-            if code not in (0, 429) or attempt == 2:
-                return code, None
-            time.sleep(1)
+                self.drop()
+            if code not in (0, 429):
+                break
+        return code, None
+
+    def drop(self):
+        c, self.local.c = getattr(self.local, 'c', None), None
+        if c:
+            c.close()
 
     def lookup(self, names, ttl=OK_TTL):
         """(GatherGear.lua for these names and everyone asked about lately, how many were looked up); found less than ttl ago: not again"""

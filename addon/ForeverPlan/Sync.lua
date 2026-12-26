@@ -180,8 +180,9 @@ function SY.Status()
   local s = ForeverPlanDB and ForeverPlanDB.sync
   local l = s and s.last
   if not ForeverPlan_Sync then return "sync: no data from another machine yet (is the sync helper running?)" end
+  if not ForeverPlan_Sync.t then return "sync: connected, but your other machine has not sent anything yet" end
   return ("sync: data of %s, last import added %d mails, %d posts, %d crafts, %d settings"):format(
-    ForeverPlan_Sync.t and date("%d %b %H:%M", ForeverPlan_Sync.t) or "?", l and l.mails or 0, l and l.posts or 0, l and l.crafts or 0, l and l.sets or 0)
+    date("%d %b %H:%M", ForeverPlan_Sync.t), l and l.mails or 0, l and l.posts or 0, l and l.crafts or 0, l and l.sets or 0)
 end
 
 -- /fp sync mine: this machine's settings win everywhere (used once, to pick a starting point)

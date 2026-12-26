@@ -22,10 +22,10 @@ network: each sends its saved file after every `/reload` or logout, and gets bac
 
 **1. Mac mini** (needs Apple's command line tools: `xcode-select --install`)
 ```
-git clone https://github.com/KozhevnikovIvanA/ForeverPlan.git ~/ForeverPlan
+git clone --single-branch https://github.com/KozhevnikovIvanA/ForeverPlan.git ~/ForeverPlan
 cd ~/ForeverPlan && python3 sync/fp_mini.py setup
 ```
-It asks for the Battle.net client ID and secret, downloads the first snapshot, and prints the exact commands for steps 2 and 3.
+(`--single-branch` skips the 1.6 GB `data-snapshot` branch.) It asks for the Battle.net client ID and secret, downloads the first snapshot, and prints the exact commands for steps 2 and 3.
 The mini must stay awake and logged in. If macOS asks whether Python may accept connections, allow it.
 
 **2. MacBook** and **3. Windows PC**: in a checkout of this repository, run the command that step 1 printed.
@@ -42,9 +42,19 @@ Unregister-ScheduledTask -TaskName "ForeverPlan AH poll" -Confirm:$false
 **5. Pick the settings to start from**: on the machine whose Trader, flask mix, product, Builder and watchlist settings you want, type
 `/fp sync mine`, then `/reload`.
 
+## Trying a branch before it is merged
+
+Clone with `--single-branch -b BRANCH` instead. The mini serves the addon from the branch it has checked out, and follows GitHub by itself
+only on `main`. After the merge: `git fetch origin main:main && git checkout main`, then run `fp_mini.py setup` again.
+
+## Undo
+
+`python3 sync/fp_client.py uninstall` (Mac) or `fp_client.ps1 -Uninstall` (Windows) stops the helper. Then, with WoW closed, copy the
+`ForeverPlan-backup-...` folder back over `Interface/AddOns/ForeverPlan`. `fp_mini.py uninstall` stops the mini and keeps its data.
+
 ## Playing
 
-1. Log out (or `/reload`) on one machine and give it about a minute.
+1. Log out (or `/reload`) on one machine and give it up to two minutes.
 2. Log in on the other. Chat says what came over. If you were already logged in there, `/reload`.
 
 If the PC is shut down within seconds of logging out, its last session is sent the next time it is on.

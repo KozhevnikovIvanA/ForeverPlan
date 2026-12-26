@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path[:0] = [HERE, os.path.join(REPO, 'tools', 'fpdb')]
-import ah_poll, fpdb, gear, luasv, play
+import ah_poll, fpdb, luasv, play
 
 PORT = 8765
 DATA = os.path.expanduser(os.environ.get('FP_DATA', '~/ForeverPlanData'))
@@ -54,7 +54,6 @@ class Mini:
         self.info = {'started': int(time.time())}
         self.addon, self.addon_t = {}, 0
         self.poller = ah_poll.Poller(DATA, log.info)
-        self.gear = gear.Gear(DATA, self.poller, log.info)
 
     # ---------------------------------------------------------------- requests
     def token(self):
@@ -329,10 +328,6 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     b = None
                 return self.reply(404, {'error': 'no such file'}) if b is None else self.reply(200, b, sha(b))
-            if (method, u.path) == ('POST', '/v1/gear'):
-                if not os.path.exists(p('client_key.txt')):
-                    return self.reply(503, {'error': 'no Battle.net key on the Mac mini yet'})
-                return self.reply(200, self.mini.gear.lookup(body.decode().split(';')).encode())
             if (method, u.path) == ('POST', '/v1/key'):
                 save_key(body.decode())
                 return self.reply(200, {'ok': True})

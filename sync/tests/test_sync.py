@@ -140,24 +140,28 @@ assert got['mac']['set']['trade']['v'] == {'floors': {13510: 7}} and not got['pc
 assert got['mac']['chars']['Evan']['recipes']['Alchemy']['list'][17637]['name'] == 'Flask'
 
 # ---- gear lookup: names in the saved data -> GatherGear.lua; answers are kept, unknown characters too
-fp_mini.ah_poll.TOKEN_URL, mini.poller.api, mini.poller.token_url = api + '/token', api, api + '/token'
 key = open(fp_mini.p('client_key.txt')).read()
 os.remove(fp_mini.p('client_key.txt'))
 gearfile = games['mac'] + '/Interface/AddOns/ForeverPlan/GatherGear.lua'
-sv = fp_client.Client.saved_file(client('mac'))
+sv = client('mac').saved_file()
 mac['gather'] = {'gearReq': 'Ann-Lee;No-Body;Single'}
 open(sv, 'w').write('ForeverPlanDB = ' + luasv.dumps(mac) + '\n'); os.utime(sv, (now - 50, now - 50))
-c = client('mac'); c.gear(); assert 'chars' not in open(gearfile).read()                             # no key yet: nothing breaks
 Real = ah_poll.Poller
 ah_poll.Poller = lambda d, log: Real(d, log, api=api, token_url=api + '/token')
+c = client('mac'); c.look_up(); assert 'chars' not in open(gearfile).read()                          # no key yet: nothing breaks
 assert req('/v1/key?client=mac', body=key.replace('b', 'c').encode()) == 400 and not os.path.exists(fp_mini.p('client_key.txt'))
-assert req('/v1/key?client=mac', body=key.encode()) == 200 and open(fp_mini.p('client_key.txt')).read() == key
-hits.clear(); c = client('mac'); c.gear()
+os.makedirs(fp_client.HOME, exist_ok=True)
+fp_client.ask = lambda text, hidden: ('b' if hidden else 'a') * 32
+fp_client.key(c)
+assert open(fp_mini.p('client_key.txt')).read() == key.rstrip() + '\n' == open(fp_client.HOME + '/client_key.txt').read()
+hits.clear(); c = client('mac'); c.look_up()
 g = luasv.load(gearfile)['ForeverPlanGatherGear']['chars']
 assert {k: g['Ann-Lee'][k] for k in ('st', 'n', 'ep', 'ra', 'int', 'sp', 'heal', 'mp5', 'arm', 'ids', 'epics')} == {
     'st': 200, 'n': 2, 'ep': 1, 'ra': 1, 'int': 20, 'sp': 30, 'heal': 85, 'mp5': 4, 'arm': 70, 'ids': '11,12,11', 'epics': 'The "Staff"'}, g
 assert g['No-Body']['st'] == 404 and g['Single']['st'] == 400 and len(hits) == 2
-c.gear_stamp = None; c.gear(); assert len(hits) == 2                                                 # everything known already
+c.gear_stamp = None; c.look_up(); assert len(hits) == 2                                              # everything known already
+cache = json.load(open(c.gear.file)); cache['Ann-Lee']['t'] -= 700; json.dump(cache, open(c.gear.file, 'w'))
+c.gear_stamp = None; c.look_up(); assert len(hits) == 3                                              # older than 10 minutes: renewed
 
 # ---- the merged database
 assert mini.ingest_market() == 'ok'

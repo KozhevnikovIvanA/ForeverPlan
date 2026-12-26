@@ -3,14 +3,16 @@
 
   python3 sync/fp_client.py setup --server http://MINI.local:8765 --pair CODE [--adopt] [--wait SECONDS]
   python3 sync/fp_client.py once | run | status | uninstall
-  python3 sync/fp_client.py key        asks for the Battle.net key in two windows and sends it to the Mac mini
+  python3 sync/fp_client.py key        asks for the Battle.net key in two windows, for this Mac's gear lookup and the Mac mini
 
 After every /reload or logout it sends ForeverPlan's saved data to the Mac mini, and it keeps SyncData.lua (what the
 other machine recorded) and Market.lua fresh in the addon folder; the game reads them at the next /reload or login.
-Names the Gather panel asks about are looked up by the Mac mini within seconds and written to GatherGear.lua.
+Names the Gather panel asks about are looked up from here, straight from Battle.net, and written to GatherGear.lua.
 Addon code is replaced only while WoW is closed, and never over a file that was changed by hand on this machine.
 """
 import argparse, datetime, gzip, hashlib, ipaddress, json, os, plistlib, re, shutil, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
+
+import ah_poll, gear
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser(os.environ.get('FP_CLIENT_HOME', '~/Library/Application Support/ForeverPlanSync'))
@@ -18,7 +20,7 @@ CONF, STATE, LOG = (os.path.join(HOME, n) for n in ('client.json', 'state.json',
 LABEL = 'local.foreverplan.client'
 PLIST = os.path.expanduser('~/Library/LaunchAgents/%s.plist' % LABEL)
 GAME = '/Applications/World of Warcraft/_forever_'
-EVERY, PULL_EVERY, RETRY = 1, 60, 40        # seconds
+EVERY, PULL_EVERY, RETRY, GEAR_EVERY = 1, 60, 40, 0.2        # seconds
 
 
 def log(msg):
@@ -69,6 +71,7 @@ class Client:
             sys.exit('not set up yet: run setup first')
         self.addon = os.path.join(self.c['game'], 'Interface', 'AddOns', 'ForeverPlan')
         self.gear_stamp = None
+        self.gear = gear.Gear(HOME, ah_poll.Poller(HOME, log), log)
 
     def call(self, path, body=None, **q):
         url = '%s%s?%s' % (self.c['server'].rstrip('/'), path, urllib.parse.urlencode(dict(q, client=self.c['name'])))
@@ -104,24 +107,30 @@ class Client:
         save(STATE, self.s)
         log('sent saved data (%d KB), %s new records' % (len(text) // 1024, r.get('added')))
 
-    def gear(self):
+    def look_up(self):
         """look up the gear of the names in the newest saved data (Gather panel, "Get gear")"""
         f = self.saved_file()
         if not f:
             return
         st = os.stat(f)
         stamp = [st.st_mtime_ns, st.st_size]
-        if self.gear_stamp == stamp or time.time() - st.st_mtime < 0.7:
+        if self.gear_stamp == stamp or time.time() - st.st_mtime < 0.3:
             return
         with open(f, encoding='utf-8', errors='replace') as h:
-            m = re.search(r'\["gearReq"\]\s*=\s*"((?:[^"\\]|\\.)*)"', h.read())
-        if m and m[1]:
-            try:
-                write(os.path.join(self.addon, 'GatherGear.lua'), self.call('/v1/gear', m[1].encode()))
-                log('gear data updated')
-            except urllib.error.HTTPError as e:
-                log('gear lookup: ' + reason(e))              # the next /reload asks again
-        self.gear_stamp = stamp
+            text = h.read()
+        if not text.rstrip().endswith(('}', 'nil')):                       # still being written
+            return
+        self.gear_stamp = stamp                                   # whatever happens now, the next /reload asks again
+        m = re.search(r'\["gearReq"\]\s*=\s*"((?:[^"\\]|\\.)*)"', text)
+        if not (m and m[1]):
+            return
+        if not os.path.exists(os.path.join(HOME, 'client_key.txt')):
+            return log('gear lookup: no Battle.net key on this Mac yet')
+        # new names first, so that they are ready for the next /reload; then renew what was looked up a while ago
+        for ttl in (gear.OK_TTL, gear.FRESH):
+            lua, n = self.gear.lookup(m[1].split(';'), ttl)
+            if n or ttl == gear.OK_TTL:
+                write(os.path.join(self.addon, 'GatherGear.lua'), lua.encode())
 
     def pull(self, adopt=False):
         man = json.loads(self.call('/v1/manifest'))
@@ -161,17 +170,16 @@ class Client:
         save(STATE, self.s)
 
     def once(self, adopt=False):
-        self.gear()
         self.push()
         self.pull(adopt)
 
     def gear_loop(self):                                          # on its own, so that a long upload doesn't hold it up
         while True:
             try:
-                self.gear()
-                time.sleep(EVERY)
-            except (OSError, ValueError):                         # run() reports that the mini is away
-                time.sleep(5)
+                self.look_up()
+            except Exception as e:                                # one bad answer must not end the lookups
+                log('gear lookup: %s' % e)
+            time.sleep(GEAR_EVERY)
 
     def run(self):
         threading.Thread(target=self.gear_loop, daemon=True).start()
@@ -213,12 +221,13 @@ def key(c):
     ip = ipaddress.ip_address(socket.gethostbyname(urllib.parse.urlparse(c.c['server']).hostname))
     if not ip.is_loopback and ip not in ipaddress.ip_network('100.64.0.0/10'):
         sys.exit('The Mac mini is not reached through Tailscale here, so the key would travel unencrypted. Use "fp_mini.py key" on the Mac mini.')
-    where = 'Battle.net %s, from develop.battle.net/access/clients. It goes to the Mac mini and nowhere else.'
+    where = 'Battle.net %s, from develop.battle.net/access/clients. Kept on this Mac and the Mac mini only.'
     text = 'client id: %s\nclient secret: %s\n' % (ask(where % 'client ID', False), ask(where % 'client secret', True))
     try:
         c.call('/v1/key', text.encode())
     except urllib.error.HTTPError as e:
         sys.exit(reason(e))
+    write(os.path.join(HOME, 'client_key.txt'), text.encode(), 0o600)
     print('Battle.net accepted the key')
 
 
@@ -256,7 +265,8 @@ def setup(a):
     # launchd runs a copy, so moving or updating the checkout can't break it
     prog = os.path.join(HOME, 'fp_client.py')
     if os.path.abspath(__file__) != prog:
-        shutil.copyfile(os.path.abspath(__file__), prog)
+        for n in ('fp_client.py', 'gear.py', 'ah_poll.py'):
+            shutil.copyfile(os.path.join(HERE, n), os.path.join(HOME, n))
     os.makedirs(os.path.dirname(PLIST), exist_ok=True)
     with open(PLIST, 'wb') as f:
         plistlib.dump({'Label': LABEL, 'ProgramArguments': [sys.executable, prog, 'run'], 'RunAtLoad': True, 'KeepAlive': True,

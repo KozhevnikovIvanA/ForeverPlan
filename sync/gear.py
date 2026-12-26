@@ -1,15 +1,15 @@
 """Gear lookup for the Gather panel: the Python version of api/fp_gear.ps1 (standard library only).
 
-A machine sends the names its addon asks about, this looks up their equipped items in the Battle.net profile API and
-returns GatherGear.lua. Answers are kept in gear_cache.json and shared by all machines.
+Runs on the playing machine (fp_client.py): looks up the equipped items of the names the addon asks about in the
+Battle.net profile API and returns GatherGear.lua. Answers are kept in gear_cache.json.
 Item levels are not looked up here: the addon reads them in the game.
 """
 import concurrent.futures, gzip, json, os, re, threading, time, urllib.error, urllib.parse, urllib.request
 
 import ah_poll
 
-OK_TTL, ERR_TTL, KEEP = 24 * 3600, 2 * 3600, 14 * 86400      # found: a day; not found: 2 hours; not asked about: 14 days
-PARALLEL, MAX_NAMES, PARSE_VER = 8, 250, 4                    # PARSE_VER: raise it when the parsing below changes
+OK_TTL, FRESH, ERR_TTL, KEEP = 24 * 3600, 600, 2 * 3600, 14 * 86400    # found: usable for a day, renewed after 10 min; not found; not asked about
+PARALLEL, MAX_NAMES, PARSE_VER = 12, 250, 4                   # 12 at once stays under Blizzard's 100 a second; raise PARSE_VER when the parsing changes
 
 STAT = {
     'STAMINA': 'sta', 'INTELLECT': 'int', 'SPIRIT': 'spi', 'STRENGTH': 'str', 'AGILITY': 'agi',
@@ -163,8 +163,8 @@ class Gear:
                 return code, None
             time.sleep(1)
 
-    def lookup(self, names):
-        """GatherGear.lua for these names (and everyone asked about lately), looking up only what is new or old"""
+    def lookup(self, names, ttl=OK_TTL):
+        """(GatherGear.lua for these names and everyone asked about lately, how many were looked up); found less than ttl ago: not again"""
         with self.lock:
             now = int(time.time())
             chars = ah_poll.read_json(self.file, {})
@@ -175,7 +175,7 @@ class Gear:
                 e = chars.get(n)
                 if e:
                     e['asked'] = now
-                    if now - e['t'] < (OK_TTL if e['st'] == 200 else ERR_TTL) and e.get('v') == PARSE_VER:
+                    if now - e['t'] < (ttl if e['st'] == 200 else ERR_TTL) and e.get('v') == PARSE_VER:
                         continue
                 if len(want) < MAX_NAMES:
                     want.append(n)
@@ -204,4 +204,4 @@ class Gear:
                     self.log('gear: some lookups failed (%s); they are asked again next time' % ', '.join('no connection' if b == 0 else 'HTTP %d' % b for b in bad))
             if unknown:
                 self.log('gear: stat types not mapped: ' + '; '.join('%s (%s)' % x for x in sorted(unknown.items())))
-            return to_lua(chars, now)
+            return to_lua(chars, now), len(want)

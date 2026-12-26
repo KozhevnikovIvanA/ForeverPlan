@@ -374,7 +374,7 @@ function G.OnSystem(text)
 end
 
 -- ---------- gear ----------
--- Looked up in the Battle.net profile API by the Mac mini (sync/gear.py) or the PC (api\fp_gear.ps1), loaded from GatherGear.lua on /reload.
+-- Looked up in the Battle.net profile API on the Mac (sync/gear.py) or the PC (api\fp_gear.ps1), loaded from GatherGear.lua on /reload.
 -- The API gives no item levels, so gear is judged by role stats summed over the equipped items.
 local CASTER = { MAGE = true, WARLOCK = true }
 local MELEE = { WARRIOR = true, ROGUE = true, HUNTER = true }
@@ -1350,7 +1350,7 @@ function G.Fill()
   for _, c in pairs(G.cands) do if not G.GearOf(c) then miss = miss + 1 end end
   local asked = g.gearAskT and time() - g.gearAskT < 300
   -- after "Get gear" the lookup needs a few seconds from this reload; count them down, then light the button
-  local wait = asked and math.ceil(5 + miss / 25 - (GetTime() - (G.loadT or 0))) or 0
+  local wait = asked and math.ceil(3 + miss / 25 - (GetTime() - (G.loadT or 0))) or 0
   if not asked then g.gearAskT = nil end
   if miss == 0 then g.gearAskT = nil; G.gearBtn:SetText("|cff66ff66Gear up to date|r")
   elseif asked and wait > 0 then G.gearBtn:SetText(("Looking up %d... %ds"):format(miss, wait))

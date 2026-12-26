@@ -4,22 +4,29 @@ into one SQLite file, and verify that every API snapshot can be rebuilt exactly.
 usage:  python3 fpdb.py DB [--raw DIR] [--sv FILE] [--recipes FILE] [--verify N|all]
 Incremental: files and in-game records already in the database are skipped.
 """
-import argparse, collections, glob, gzip, json, math, os, re, sqlite3, statistics, sys, time
+import argparse, calendar, collections, glob, gzip, json, math, os, re, sqlite3, statistics, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TL = {'SHORT': 0, 'MEDIUM': 1, 'LONG': 2, 'VERY_LONG': 3}
 TL_NAME = {v: k for k, v in TL.items()}
 DUR_H = {0: 0.5, 1: 2, 2: 12, 3: 48}          # upper bound of each time-left band, hours
 SOLD_METHOD = 'v1: qty drops + vanished listings that could not have expired; commodity listings priced above an untouched cheaper one count as cancelled'
-CHAR = 'Evan-CAMWOW EU5 Realm 5 PvE'
+CHAR = 'Evan'          # character; the part after "-" is the realm name, which is empty on Forever since late November
+
+
+def char_key(d):
+    """the saved-data key of CHAR: the one saved last, if the realm name changed"""
+    ks = [k for k in (d.get('chars') or {}) if k.split('-')[0] == CHAR]
+    return max(ks, key=lambda k: d['chars'][k].get('time') or 0) if ks else CHAR
 
 
 def connect(path):
-    db = sqlite3.connect(path)
+    db = sqlite3.connect(path, timeout=60)
     db.execute('PRAGMA journal_mode=WAL')
     db.execute('PRAGMA synchronous=NORMAL')
     db.executescript(open(os.path.join(HERE, 'schema.sql')).read())
     db.execute("INSERT OR REPLACE INTO meta VALUES ('sold_method', ?)", (SOLD_METHOD,))
+    db.commit()                                           # an open write would lock out every other process
     return db
 
 
@@ -37,7 +44,7 @@ def p10(levels):
 # ------------------------------------------------------------------------------------------ API
 def file_time(path):
     m = re.search(r'(\d{8})-(\d{6})', os.path.basename(path))
-    return int(time.mktime(time.strptime(m.group(1) + m.group(2), '%Y%m%d%H%M%S')) - time.timezone)
+    return calendar.timegm(time.strptime(m.group(1) + m.group(2), '%Y%m%d%H%M%S'))
 
 
 def canon(item):
@@ -271,6 +278,12 @@ def verify(db, raw_dir, which='all', log=print):
 
 # ------------------------------------------------------------------------------------------ in-game saved data
 def load_sv(path):
+    try:
+        import lupa  # noqa: F401
+    except ImportError:                                   # same result with the standard library only
+        sys.path.insert(0, os.path.join(HERE, '..', '..', 'sync'))
+        import luasv
+        return luasv.load(path)['ForeverPlanDB']
     from lupa import LuaRuntime
     L = LuaRuntime(register_eval=False)
     src = open(path, encoding='utf-8', errors='replace').read()
@@ -287,8 +300,13 @@ def load_sv(path):
     return py(env['ForeverPlanDB'])
 
 
-def ingest_sv(db, d, log=print):
+def ingest_sv(db, d, log=print, activity=True):
+    """activity=False: only the catalog and market data (sync/play.py merges the activity of all machines)"""
     n = collections.Counter()
+    if (d.get('client') or {}).get('record') is False:    # a reader client's market data must never be mixed in
+        d = {k: v for k, v in d.items() if k not in ('scans', 'shist', 'sellers', 'front')}
+    if not activity:
+        d = {k: v for k, v in d.items() if k not in ('sales', 'posts', 'crafts', 'wealth', 'log')}
     # catalog: items
     rows = []
     for k, v in (d.get('items') or {}).items():
@@ -314,7 +332,7 @@ def ingest_sv(db, d, log=print):
             db.execute('INSERT OR REPLACE INTO trainer_offer VALUES (?,?,?,?,?,?)', (tr, s.get('name'), s.get('cost'), s.get('lvl'), s.get('req'), v.get('time')))
             n['trainer_offer'] += 1
     # recipes: the game's recipe data + your learned flags
-    ch = (d.get('chars') or {}).get(CHAR, {})
+    ch = (d.get('chars') or {}).get(char_key(d), {})
     learned = {}
     for prof, p in (ch.get('recipes') or {}).items():
         for sid, r in (p.get('list') or {}).items():
@@ -337,7 +355,7 @@ def ingest_sv(db, d, log=print):
             db.execute('UPDATE recipe SET skill_needed=COALESCE(skill_needed, ?) WHERE name=? AND profession=?', (r['req'], m.group(1), r.get('prof')))
     # your activity
     for s in d.get('sales') or []:
-        if s.get('char') not in (None, CHAR):
+        if (s.get('char') or CHAR).split('-')[0] != CHAR:
             continue
         kind = s.get('type') or 'seller'
         if kind == 'seller' and not s.get('money'):

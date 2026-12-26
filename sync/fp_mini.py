@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+"""ForeverPlan home server for the Mac mini (standard library only; macOS's own python3 is enough).
+
+  python3 sync/fp_mini.py setup      ask for the Battle.net key, make the sync token, start at login
+  python3 sync/fp_mini.py run        run in the foreground
+  python3 sync/fp_mini.py status     what it is doing
+  python3 sync/fp_mini.py uninstall  stop it (keeps all data)
+
+It 1) polls the auction house every 5 minutes, 2) receives each machine's saved data and merges it into one database,
+3) hands every machine the other one's records, fresh market prices and the current addon. See sync/README.md.
+Only this process writes the databases. The machines send files to it, so a database is never opened over the network.
+"""
+import argparse, getpass, gzip, hashlib, hmac, io, json, logging, logging.handlers, os, plistlib, re, secrets, shutil
+import socket, subprocess, sys, threading, time, urllib.parse, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+sys.path[:0] = [HERE, os.path.join(REPO, 'tools', 'fpdb')]
+import ah_poll, fpdb, luasv, play
+
+PORT = 8765
+DATA = os.path.expanduser(os.environ.get('FP_DATA', '~/ForeverPlanData'))
+LABEL = 'local.foreverplan.mini'
+PLIST = os.path.expanduser('~/Library/LaunchAgents/%s.plist' % LABEL)
+POLL_S, MARKET_S, PULL_S, QUIET_S, KEEP_PUSHES = 300, 3 * 3600, 1800, 600, 30
+MAX_BODY = 80 << 20
+MAX_SV = 200 << 20
+CLIENT = re.compile(r'[a-z0-9_-]{1,20}')
+NOT_SHIPPED = {'Market.lua', 'SyncData.lua', 'GatherGear.lua'}      # written per machine, not taken from git
+log = logging.getLogger('fp')
+
+
+def p(*a):
+    return os.path.join(DATA, *a)
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+class Mini:
+    def __init__(self):
+        for d in ('raw', 'inbox', 'out', 'db'):
+            os.makedirs(p(d), mode=0o700, exist_ok=True)
+        os.chmod(DATA, 0o700)
+        self.play_lock = threading.Lock()
+        self.wake = threading.Event()
+        self.last_raw = 0            # last time a machine uploaded an old snapshot
+        self.market_t = 0
+        self.info = {'started': int(time.time())}
+        self.addon, self.addon_t = {}, 0
+
+    # ---------------------------------------------------------------- requests
+    def token(self):
+        with open(p('sync_token.txt')) as f:
+            return f.read().strip()
+
+    def push(self, client, body, tz, version=''):
+        """one machine's ForeverPlan.lua (gzip)"""
+        text = gzip.GzipFile(fileobj=io.BytesIO(body)).read(MAX_SV + 1)
+        if len(text) > MAX_SV:
+            raise ValueError('saved data too large')
+        d = luasv.loads(text.decode('utf-8', 'replace')).get('ForeverPlanDB')     # raises on a half-written file
+        if not isinstance(d, dict):
+            raise ValueError('no ForeverPlanDB in the file')
+        folder = p('inbox', client)
+        name = time.strftime('%Y%m%d-%H%M%S', time.gmtime()) + '.lua.gz'
+        ah_poll.write_atomic(os.path.join(folder, name), body, 0o600)
+        for old in sorted(os.listdir(folder))[:-KEEP_PUSHES]:
+            os.remove(os.path.join(folder, old))
+        with self.play_lock:
+            db = play.connect(p('db', 'play.sqlite'))
+            try:
+                added = play.ingest(db, client, d, tz=tz)
+                db.execute('INSERT INTO push VALUES (?,?,?,?,?,?)', (client, int(time.time()), len(text), sha(text), added, str(d.get('version') or version)))
+                db.execute('INSERT INTO client VALUES (?,?,?) ON CONFLICT(client) DO UPDATE SET seen=excluded.seen', (client, int(time.time()), ''))
+                db.commit()
+                for (c,) in db.execute('SELECT client FROM client').fetchall():
+                    self.write_out(db, c)
+            finally:
+                db.close()
+        log.info('%s: %d KB of saved data, %d new or changed records', client, len(text) // 1024, added)
+        self.wake.set()
+        return {'added': added}
+
+    def write_out(self, db, client):
+        ah_poll.write_atomic(p('out', client, 'SyncData.lua'), play.export(db, client).encode(), 0o600)
+
+    def data_file(self, client, name):
+        f = p('out', client, 'SyncData.lua') if name == 'SyncData.lua' else p('out', 'Market.lua')
+        if name == 'SyncData.lua' and not os.path.exists(f):
+            with self.play_lock:
+                db = play.connect(p('db', 'play.sqlite'))
+                try:
+                    db.execute('INSERT OR IGNORE INTO client VALUES (?,?,?)', (client, int(time.time()), ''))
+                    db.commit()
+                    self.write_out(db, client)
+                finally:
+                    db.close()
+        if not os.path.exists(f):
+            return None
+        with open(f, 'rb') as h:
+            return h.read()
+
+    def addon_files(self):
+        """{name: sha256} of the addon in this checkout, as committed"""
+        if time.time() - self.addon_t > 60:
+            folder = os.path.join(REPO, 'addon', 'ForeverPlan')
+            names = subprocess.run(['git', '-C', REPO, 'ls-files', 'addon/ForeverPlan'], capture_output=True, text=True, timeout=30).stdout.split('\n')
+            out = {}
+            for n in (os.path.basename(x) for x in names if x):
+                if re.fullmatch(r'[\w.-]+\.(lua|toc|xml)', n) and n not in NOT_SHIPPED and os.path.exists(os.path.join(folder, n)):
+                    with open(os.path.join(folder, n), 'rb') as f:
+                        out[n] = sha(f.read())
+            self.addon, self.addon_t = out, time.time()
+        return self.addon
+
+    def raw_names(self):
+        return sorted(f for d in os.listdir(p('raw')) if re.fullmatch(r'\d{8}', d) for f in os.listdir(p('raw', d)) if ah_poll.RAW_NAME.match(f))
+
+    def put_raw(self, name, body):
+        """an old snapshot from the Windows poller's archive"""
+        m = ah_poll.RAW_NAME.match(name)
+        if not m:
+            raise ValueError('bad snapshot name')
+        json.loads(gzip.decompress(body))
+        f = p('raw', m.group(1), name)
+        if not os.path.exists(f):
+            ah_poll.write_atomic(f, body)
+        self.last_raw = time.time()
+
+    def status(self):
+        s = dict(self.info, now=int(time.time()), clients={}, snapshots=len(self.raw_names()))
+        with self.play_lock:
+            db = play.connect(p('db', 'play.sqlite'))
+            try:
+                for c, t, v in db.execute('SELECT client, MAX(t), version FROM push GROUP BY client'):
+                    s['clients'][c] = {'last_push': t, 'addon': v}
+            finally:
+                db.close()
+        return s
+
+    # ---------------------------------------------------------------- background work
+    def pull_code(self):
+        """follow GitHub main, only when this checkout is on main and unchanged"""
+        def git(*a):
+            return subprocess.run(['git', '-C', REPO] + list(a), capture_output=True, text=True, timeout=120)
+        if git('rev-parse', '--abbrev-ref', 'HEAD').stdout.strip() != 'main' or git('status', '--porcelain', '-uno').stdout.strip():
+            return
+        old = git('rev-parse', 'HEAD').stdout
+        r = git('pull', '--ff-only', '-q', 'origin', 'main')
+        if r.returncode:
+            raise RuntimeError('git pull: ' + (r.stderr.strip().split('\n') or ['?'])[-1])
+        new = git('rev-parse', 'HEAD').stdout
+        if new != old:
+            self.addon_t = 0
+            log.info('code updated to %s', new[:7])
+            if git('diff', '--name-only', old.strip(), new.strip(), '--', 'sync', 'tools').stdout.strip() and os.environ.get('FP_SERVICE'):
+                log.info('restarting with the new code')
+                os._exit(0)                          # launchd starts it again
+
+    def ingest_market(self):
+        """new raw snapshots -> fp.sqlite. Old snapshots arriving late mean the auction tables are rebuilt in order."""
+        if time.time() - self.last_raw < QUIET_S:
+            return 'waiting for the snapshot archive to finish uploading'
+        db = fpdb.connect(p('db', 'fp.sqlite'))
+        try:
+            db.execute('PRAGMA busy_timeout=60000')
+            for src, key in (('api_commodities', 'commodities_'), ('api_items', 'items_')):
+                last = db.execute('SELECT MAX(taken_at) FROM observation WHERE source=?', (src,)).fetchone()[0]
+                have = {os.path.basename(r[0]) for r in db.execute('SELECT file FROM observation WHERE source=?', (src,))}
+                late = [f for f in self.raw_names() if f.startswith(key) and f not in have and last and fpdb.file_time(f) < last]
+                if late:
+                    log.info('%d older snapshots arrived: rebuilding the auction tables from the raw files', len(late))
+                    for t in ('auction', 'auction_change', 'auction_dup', 'auction_gap', 'item_hour', 'variant'):
+                        db.execute('DELETE FROM ' + t)
+                    db.execute("DELETE FROM observation WHERE source LIKE 'api_%'")
+                    db.commit()
+                    break
+            fpdb.ingest_api(db, p('raw'), log=lambda m: log.debug(m))
+            for c in sorted(os.listdir(p('inbox'))):
+                files = sorted(os.listdir(p('inbox', c)))
+                if files and self.info.get('catalog_' + c) != files[-1]:
+                    with gzip.open(p('inbox', c, files[-1]), 'rt', encoding='utf-8', errors='replace') as f:
+                        fpdb.ingest_sv(db, luasv.loads(f.read())['ForeverPlanDB'], log=lambda m: None, activity=False)
+                    self.info['catalog_' + c] = files[-1]
+            with self.play_lock:
+                pl = play.connect(p('db', 'play.sqlite'))
+                try:
+                    play.fill_activity(pl, db)
+                finally:
+                    pl.close()
+        finally:
+            db.close()
+        return 'ok'
+
+    def build_market(self):
+        """Market.lua from the last 72 snapshots, with the recipes known on any machine"""
+        if len([f for f in self.raw_names() if f.startswith('items_')]) < 6:
+            return False
+        rec = {}
+        with self.play_lock:
+            pl = play.connect(p('db', 'play.sqlite'))
+            try:
+                for k, body in pl.execute("SELECT k, body FROM state WHERE k LIKE 'recipes|%' ORDER BY t"):
+                    v = play.untag(json.loads(body))
+                    rec[k.split('|')[2]] = {'list': dict((str(i), r) for i, r in luasv.items(v.get('list')))}
+            finally:
+                pl.close()
+        ah_poll.write_atomic(p('out', 'learned.json'), json.dumps({'ForeverPlanDB': {'items': {}, 'chars': {'Evan-': {'recipes': rec}}}}).encode())
+        tmp = p('out', 'Market.lua.new')
+        r = subprocess.run(['nice', '-n', '10', sys.executable, os.path.join(REPO, 'tools', 'mkmarket5.py'), '--raw', p('raw'), '--sv', p('out', 'learned.json'),
+                            '--plan', os.path.join(REPO, 'addon', 'ForeverPlan', 'Plan.lua'), '--out', tmp], capture_output=True, text=True, timeout=3600)
+        if r.returncode:
+            raise RuntimeError('Market.lua: ' + r.stderr.strip()[-300:])
+        os.replace(tmp, p('out', 'Market.lua'))
+        log.info('Market.lua rebuilt: %s', r.stdout.strip().split('\n')[-1])
+        return True
+
+    def poll_loop(self):
+        poller, last_pull = ah_poll.Poller(DATA, log.info), 0
+        while True:
+            for name, job in (('poll', poller.poll), ('code', self.pull_code)):
+                if name == 'code' and time.time() - last_pull < PULL_S:
+                    continue
+                if name == 'code':
+                    last_pull = time.time()
+                try:
+                    new = job()
+                    self.info[name] = {'ok': int(time.time())}
+                    if new:
+                        self.wake.set()
+                except Exception as e:
+                    self.info[name] = dict(self.info.get(name) or {}, error=str(e)[:300], error_t=int(time.time()))
+                    log.error('%s: %s', name, e)
+            time.sleep(POLL_S)
+
+    def work_loop(self):
+        while True:
+            self.wake.wait(timeout=QUIET_S)
+            self.wake.clear()
+            try:
+                self.info['database'] = {'t': int(time.time()), 'state': self.ingest_market()}
+                newest = max([os.path.getmtime(p('raw', ah_poll.RAW_NAME.match(f).group(1), f)) for f in self.raw_names()[-400:]] or [0])
+                if self.info['database']['state'] == 'ok' and time.time() - self.market_t > MARKET_S and newest > self.market_t and self.build_market():
+                    self.market_t = time.time()
+                    self.info['market'] = int(self.market_t)
+            except Exception as e:
+                self.info['database'] = {'t': int(time.time()), 'error': str(e)[:300]}
+                log.exception('database work failed')
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version, sys_version, protocol_version = 'ForeverPlan', '', 'HTTP/1.1'
+    timeout = 60
+    mini = None
+
+    def log_message(self, *a):
+        pass
+
+    def reply(self, code, body=b'', etag=None):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header('Content-Length', str(len(body)))
+        if etag:
+            self.send_header('X-Sha256', etag)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def handle_any(self, method):
+        try:
+            u = urllib.parse.urlsplit(self.path)
+            q = dict(urllib.parse.parse_qsl(u.query))
+            n = int(self.headers.get('Content-Length') or 0)
+            sent = (self.headers.get('Authorization') or '').encode('utf-8', 'replace')
+            if not hmac.compare_digest(sent, ('Bearer ' + self.mini.token()).encode()):
+                self.close_connection = True
+                return self.reply(401, {'error': 'wrong sync token'})
+            if n < 0 or n > MAX_BODY:
+                self.close_connection = True
+                return self.reply(413, {'error': 'too large'})
+            body = self.rfile.read(n)
+            client = q.get('client', '')
+            if u.path != '/v1/status' and not CLIENT.fullmatch(client):
+                return self.reply(400, {'error': 'client name missing'})
+            if (method, u.path) == ('GET', '/v1/status'):
+                return self.reply(200, self.mini.status())
+            if (method, u.path) == ('POST', '/v1/push'):
+                return self.reply(200, self.mini.push(client, body, max(-50400, min(50400, int(q.get('tz', '0'))))))
+            if (method, u.path) == ('GET', '/v1/manifest'):
+                out = {}
+                for name in ('SyncData.lua', 'Market.lua'):
+                    b = self.mini.data_file(client, name)
+                    if b is not None:
+                        out[name] = sha(b)
+                return self.reply(200, {'data': out, 'addon': self.mini.addon_files()})
+            if (method, u.path) == ('GET', '/v1/file'):
+                name = q.get('name', '')
+                if name in ('SyncData.lua', 'Market.lua'):
+                    b = self.mini.data_file(client, name)
+                elif name in self.mini.addon_files():
+                    with open(os.path.join(REPO, 'addon', 'ForeverPlan', name), 'rb') as f:
+                        b = f.read()
+                else:
+                    b = None
+                return self.reply(404, {'error': 'no such file'}) if b is None else self.reply(200, b, sha(b))
+            if (method, u.path) == ('GET', '/v1/raw'):
+                return self.reply(200, '\n'.join(self.mini.raw_names()).encode())
+            if (method, u.path) == ('POST', '/v1/raw'):
+                self.mini.put_raw(q.get('name', ''), body)
+                return self.reply(200, {'ok': True})
+            return self.reply(404, {'error': 'unknown address'})
+        except (ValueError, OSError, EOFError) as e:
+            log.warning('%s %s: %s', method, self.path.split('?')[0], e)
+            self.close_connection = True
+            try:
+                self.reply(400, {'error': str(e)[:200]})
+            except OSError:
+                pass
+
+    def do_GET(self):
+        self.handle_any('GET')
+
+    def do_POST(self):
+        self.handle_any('POST')
+
+
+def run(port=PORT):
+    os.makedirs(DATA, mode=0o700, exist_ok=True)
+    fmt = logging.Formatter('%(asctime)s %(message)s', '%Y-%m-%d %H:%M:%S')
+    for h in (logging.handlers.RotatingFileHandler(p('mini.log'), maxBytes=2 << 20, backupCount=3), logging.StreamHandler()):
+        h.setFormatter(fmt)
+        log.addHandler(h)
+    log.setLevel(logging.INFO)
+    Handler.mini = m = Mini()
+    srv = ThreadingHTTPServer(('0.0.0.0', port), Handler)
+    srv.daemon_threads = True
+    for loop in (m.poll_loop, m.work_loop):
+        threading.Thread(target=loop, daemon=True).start()
+    m.wake.set()
+    log.info('running on port %d, data in %s', port, DATA)
+    srv.serve_forever()
+
+
+def lan_name():
+    r = subprocess.run(['scutil', '--get', 'LocalHostName'], capture_output=True, text=True) if shutil.which('scutil') else None
+    return (r.stdout.strip() + '.local') if r and r.stdout.strip() else socket.gethostname()
+
+
+def setup():
+    if sys.platform != 'darwin':
+        sys.exit('setup is for the Mac mini')
+    os.makedirs(DATA, mode=0o700, exist_ok=True)
+    key = p('client_key.txt')
+    if not os.path.exists(key):
+        print('Battle.net API key (the same one as on the Windows PC; also at https://develop.battle.net/access/clients)')
+        cid, sec = input('  Client ID: ').strip(), getpass.getpass('  Client secret (not shown): ').strip()
+        ah_poll.parse_key('id: %s\nsecret: %s' % (cid, sec))
+        ah_poll.write_atomic(key, ('client id: %s\nclient secret: %s\n' % (cid, sec)).encode(), 0o600)
+    print('Checking the key and downloading the first snapshot...')
+    new = ah_poll.Poller(DATA, lambda m: print('  ' + m)).poll()
+    print('  auction house ok (%d new files)' % len(new))
+    tok = p('sync_token.txt')
+    if not os.path.exists(tok):
+        ah_poll.write_atomic(tok, (secrets.token_urlsafe(24) + '\n').encode(), 0o600)
+    os.makedirs(os.path.dirname(PLIST), exist_ok=True)
+    with open(PLIST, 'wb') as f:
+        plistlib.dump({'Label': LABEL, 'ProgramArguments': [sys.executable, os.path.join(HERE, 'fp_mini.py'), 'run'], 'RunAtLoad': True,
+                       'KeepAlive': True, 'ThrottleInterval': 30, 'ProcessType': 'Background',
+                       'EnvironmentVariables': {'FP_SERVICE': '1', 'FP_DATA': DATA, 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin'},
+                       'StandardErrorPath': p('mini-crash.log')}, f)
+    dom = 'gui/%d' % os.getuid()
+    subprocess.run(['launchctl', 'bootout', dom + '/' + LABEL], capture_output=True)
+    r = subprocess.run(['launchctl', 'bootstrap', dom, PLIST], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit('launchctl: ' + r.stderr.strip())
+    pm = subprocess.run(['pmset', '-g'], capture_output=True, text=True).stdout
+    m = re.search(r'^\s*sleep\s+(\d+)', pm, re.M)
+    print('\nRunning, and it starts by itself when you log in to this Mac.')
+    if m and m.group(1) != '0':
+        print('This Mac goes to sleep after %s minutes, which stops the tracking. Turn that off in System Settings > Energy.' % m.group(1))
+    with open(tok) as f:
+        t = f.read().strip()
+    print('\nOn the MacBook, in the ForeverPlan folder:\n  python3 sync/fp_client.py setup --server http://%s:%d --token %s' % (lan_name(), PORT, t))
+    print('On the Windows PC, in PowerShell in the ForeverPlan folder:\n  powershell -ExecutionPolicy Bypass -File sync\\fp_client.ps1 -Setup -Server http://%s:%d -Token %s' % (lan_name(), PORT, t))
+
+
+def status(port=PORT):
+    with open(p('sync_token.txt')) as f:
+        t = f.read().strip()
+    req = urllib.request.Request('http://127.0.0.1:%d/v1/status' % port, headers={'Authorization': 'Bearer ' + t})
+    s = json.load(urllib.request.urlopen(req, timeout=30))
+    ago = lambda x: '%d min ago' % ((s['now'] - x) // 60) if x else 'never'
+    pl = s.get('poll') or {}
+    print('auction poll: %s%s' % (ago(pl.get('ok')), '  LAST ERROR: ' + pl['error'] if pl.get('error') else ''))
+    print('snapshots: %d   database: %s   market prices: %s' % (s['snapshots'], json.dumps(s.get('database')), ago(s.get('market'))))
+    for c, x in s['clients'].items():
+        print('%s: last data %s, addon %s' % (c, ago(x['last_push']), x['addon']))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('cmd', choices=('setup', 'run', 'status', 'uninstall'))
+    ap.add_argument('--port', type=int, default=PORT)
+    a = ap.parse_args()
+    if a.cmd == 'setup':
+        setup()
+    elif a.cmd == 'run':
+        run(a.port)
+    elif a.cmd == 'status':
+        status(a.port)
+    else:
+        subprocess.run(['launchctl', 'bootout', 'gui/%d/%s' % (os.getuid(), LABEL)], capture_output=True)
+        if os.path.exists(PLIST):
+            os.remove(PLIST)
+        print('stopped; the data stays in ' + DATA)
+
+
+if __name__ == '__main__':
+    main()

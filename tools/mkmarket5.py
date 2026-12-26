@@ -1,8 +1,15 @@
 # Market.lua v5: streaming version of v4 (one snapshot pair in memory at a time)
-import json,gzip,glob,os,time,datetime,statistics as S,re,math,gc
+# usage: mkmarket5.py [--raw DIR] [--sv sv.json] [--plan Plan.lua] [--out Market.lua]
+import argparse,json,gzip,glob,os,time,datetime,statistics as S,re,math,gc
 from collections import defaultdict,Counter
-RAW='/mnt/user-data/uploads/_forever_/ForeverPlanData/api/raw/'
-d=json.load(open('/home/claude/fp/sv_now.json'))['ForeverPlanDB']; IT=d['items']; CH=d['chars'].get('Evan-')
+ap=argparse.ArgumentParser()
+ap.add_argument('--raw',default='/mnt/user-data/uploads/_forever_/ForeverPlanData/api/raw/')
+ap.add_argument('--sv',default='/home/claude/fp/sv_now.json')
+ap.add_argument('--plan',default='/home/claude/fp/Plan.lua')
+ap.add_argument('--out',default='/mnt/user-data/outputs/fpm/Market.lua')
+ARGS=ap.parse_args()
+RAW=os.path.join(ARGS.raw,'')
+d=json.load(open(ARGS.sv))['ForeverPlanDB']; IT=d['items']; CH=d['chars'].get('Evan-')
 N=lambda i:(IT.get(str(i)) or {}).get('n') or str(i)
 COMM=set()
 TLC={'SHORT':0,'MEDIUM':1,'LONG':2,'VERY_LONG':3}; DURC=[0.5,2,8,24]
@@ -63,7 +70,7 @@ for j,f in enumerate(files):
     prev=B; gc.collect()
     print('loaded',j,os.path.basename(f),flush=True) if j%12==0 else None
 hours_total=(T[-1]-T[0])/3600
-work=[int(x) for x in re.search(r'work = \{([^}]*)\}',open('/home/claude/fp/Plan.lua').read()).group(1).split(',') if x.strip()]
+work=[int(x) for x in re.search(r'work = \{([^}]*)\}',open(ARGS.plan).read()).group(1).split(',') if x.strip()]
 ing=set()
 for p in CH['recipes'].values():
     for r in p.get('list',{}).values():
@@ -107,5 +114,5 @@ src+="-- tr price change per day, h sales per UTC hour, ev evening (19-23 UTC) p
 src+=f"ForeverPlan_Market = {{ t = {int(now)}, hours = {round(hours_total)}, src = \"{os.path.basename(files[0])[6:19]}..{os.path.basename(files[-1])[6:19]} UTC\",\n"
 src+="  capture = {},\n"
 src+="  items = {\n"+"\n".join(lines)+"\n} }\n"
-open('/mnt/user-data/outputs/fpm/Market.lua','w').write(src)
+open(ARGS.out,'w').write(src)
 print(len(lines),'items',len(src)//1024,'KB',nJ,'snapshots',round(hours_total),'h')

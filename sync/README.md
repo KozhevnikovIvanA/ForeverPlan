@@ -23,9 +23,10 @@ network: each sends its saved file after every `/reload` or logout, and gets bac
 **1. Mac mini** (needs Apple's command line tools: `xcode-select --install`)
 ```
 git clone --single-branch https://github.com/KozhevnikovIvanA/ForeverPlan.git ~/ForeverPlan
-cd ~/ForeverPlan && python3 sync/fp_mini.py setup
+cd ~/ForeverPlan && python3 sync/fp_mini.py setup && python3 sync/fp_mini.py key
 ```
-(`--single-branch` skips the 1.6 GB `data-snapshot` branch.) It asks for the Battle.net client ID and secret, downloads the first snapshot, and prints the exact commands for steps 2 and 3.
+(`--single-branch` skips the 1.6 GB `data-snapshot` branch.) It prints the exact commands for steps 2 and 3, with a one-time code that
+each machine swaps for the sync token, and asks for the Battle.net client ID and secret in a window. A code works for one machine: `fp_mini.py pair` makes the next.
 The mini must stay awake and logged in. If macOS asks whether Python may accept connections, allow it.
 
 **2. MacBook** and **3. Windows PC**: in a checkout of this repository, run the command that step 1 printed.

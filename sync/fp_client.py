@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ForeverPlan sync helper for the MacBook (standard library only). The Windows version is fp_client.ps1.
 
-  python3 sync/fp_client.py setup --server http://MINI.local:8765 --token TOKEN [--adopt]
+  python3 sync/fp_client.py setup --server http://MINI.local:8765 --pair CODE [--adopt] [--wait SECONDS]
   python3 sync/fp_client.py once | run | status | uninstall
 
 After every /reload or logout it sends ForeverPlan's saved data to the Mac mini, and it keeps SyncData.lua (what the
@@ -110,10 +110,13 @@ class Client:
                 log('updated ' + name)
         todo = {n: h for n, h in man['addon'].items() if file_sha(os.path.join(self.addon, n)) != h}
         mine = self.s.setdefault('addon', {})
+        if adopt:                                                 # also when the update has to wait for WoW to close
+            for n in todo:
+                mine[n] = file_sha(os.path.join(self.addon, n))
         for n, h in man['addon'].items():
             if n not in todo and mine.get(n) != h:
                 mine[n] = h                                       # already current
-        held = sorted(n for n in todo if not adopt and os.path.exists(os.path.join(self.addon, n)) and mine.get(n) != file_sha(os.path.join(self.addon, n)))
+        held = sorted(n for n in todo if os.path.exists(os.path.join(self.addon, n)) and mine.get(n) != file_sha(os.path.join(self.addon, n)))
         if held != self.s.get('held', []):
             self.s['held'] = held
             if held:
@@ -155,13 +158,29 @@ class Client:
             time.sleep(EVERY)
 
 
+def get_token(server, code, wait):
+    """exchange the one-time code for the sync token; the mini may not be running yet"""
+    end = time.time() + wait
+    while True:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(server.rstrip('/') + '/v1/pair', data=code.encode()), timeout=20) as r:
+                return json.load(r)['token']
+        except urllib.error.HTTPError as e:
+            err = 'the Mac mini refused the code (HTTP %d): wrong, used or expired' % e.code
+        except (OSError, ValueError) as e:
+            err = 'cannot reach %s: %s' % (server, e)
+        if time.time() > end:
+            sys.exit(err)
+        time.sleep(15)
+
+
 def setup(a):
     game = os.path.abspath(os.path.expanduser(a.game))
     addon = os.path.join(game, 'Interface', 'AddOns', 'ForeverPlan')
     if not os.path.isdir(os.path.join(game, 'Interface')):
         sys.exit('WoW Forever not found in ' + game)
     os.makedirs(HOME, mode=0o700, exist_ok=True)
-    save(CONF, {'server': a.server, 'token': a.token, 'name': a.name, 'game': game})
+    save(CONF, {'server': a.server, 'token': get_token(a.server, a.pair, a.wait), 'name': a.name, 'game': game})
     c = Client()
     c.call('/v1/manifest')                                        # stops here if the address or token is wrong
     if os.path.isdir(addon):
@@ -194,14 +213,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('cmd', choices=('setup', 'once', 'run', 'status', 'uninstall'))
     ap.add_argument('--server')
-    ap.add_argument('--token')
+    ap.add_argument('--pair', help='the one-time code from the Mac mini')
+    ap.add_argument('--wait', type=int, default=0, help='keep trying for this many seconds')
     ap.add_argument('--name', default='mac')
     ap.add_argument('--game', default=GAME)
     ap.add_argument('--adopt', action='store_true', help="replace addon files that differ from GitHub's")
     a = ap.parse_args()
     if a.cmd == 'setup':
-        if not (a.server and a.token):
-            ap.error('setup needs --server and --token (printed by the Mac mini setup)')
+        if not (a.server and a.pair):
+            ap.error('setup needs --server and --pair (printed by the Mac mini setup)')
         setup(a)
     elif a.cmd == 'uninstall':
         subprocess.run(['launchctl', 'bootout', 'gui/%d/%s' % (os.getuid(), LABEL)], capture_output=True)

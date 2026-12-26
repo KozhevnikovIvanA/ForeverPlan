@@ -1,5 +1,5 @@
 # ForeverPlan sync helper for the Windows PC (Windows PowerShell 5.1). The Mac version is fp_client.py.
-#   fp_client.ps1 -Setup -Server http://MINI.local:8765 -Token TOKEN [-Adopt]   connect, back up the addon, start at logon
+#   fp_client.ps1 -Setup -Server http://MINI.local:8765 -Pair CODE [-Adopt]   connect, back up the addon, start at logon
 #   fp_client.ps1 -Once | -Status | -Uninstall
 #   fp_client.ps1                      watch for ~5 minutes, then exit (Task Scheduler starts the next run)
 # After every /reload or logout it sends ForeverPlan's saved data to the Mac mini, and it keeps SyncData.lua (what the
@@ -8,7 +8,7 @@
 # It also uploads the auction snapshots this PC collected (ForeverPlanData\api\raw) until the Mac mini has them all.
 param(
   [switch]$Setup, [switch]$Once, [switch]$Status, [switch]$Uninstall, [switch]$Adopt,
-  [string]$Server = "", [string]$Token = "", [string]$Name = "pc",
+  [string]$Server = "", [string]$Pair = "", [string]$Name = "pc",
   [string]$Game = "C:\Program Files (x86)\World of Warcraft\_forever_",
   [string]$DataDir = "",
   [int]$WatchSeconds = 285
@@ -120,8 +120,9 @@ function Receive-Files([switch]$Replace) {
   foreach ($n in @($code.Keys | Sort-Object)) {
     $have = Get-FileSha (Join-Path $addon $n)
     if ($have -eq $code[$n]) { $mine[$n] = $have; continue }
+    if ($Replace) { $mine[$n] = $have }                          # also when the update has to wait for WoW to close
     $todo += $n
-    if ($have -and -not $Replace -and $mine[$n] -ne $have) { $held += $n }
+    if ($have -and $mine[$n] -ne $have) { $held += $n }
   }
   $heldText = $held -join ", "
   if ($heldText -ne "$($script:S['held'])") {
@@ -176,9 +177,13 @@ if ($Uninstall) {
 if (-not (Test-Path -LiteralPath $DataDir)) { [void](New-Item -ItemType Directory -Path $DataDir) }
 
 if ($Setup) {
-  if (-not $Server -or -not $Token) { throw "-Setup needs -Server and -Token (printed by the Mac mini setup)" }
+  if (-not $Server -or -not $Pair) { throw "-Setup needs -Server and -Pair (printed by the Mac mini setup)" }
   if (-not (Test-Path -LiteralPath (Join-Path $Game "Interface"))) { throw "WoW Forever not found in $Game" }
-  Write-Json @{ server = $Server; token = $Token; name = $Name; game = $Game } $ConfFile
+  $wc = New-Object System.Net.Http.HttpClient
+  $r = $wc.PostAsync($Server.TrimEnd('/') + "/v1/pair", (New-Object System.Net.Http.StringContent($Pair))).GetAwaiter().GetResult()
+  if (-not $r.IsSuccessStatusCode) { throw ("the Mac mini refused the code (HTTP {0}): wrong, used or expired" -f [int]$r.StatusCode) }
+  $tok = ($r.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json).token
+  Write-Json @{ server = $Server; token = $tok; name = $Name; game = $Game } $ConfFile
   Connect
   [void](Invoke-Mini "/v1/manifest")                              # stops here if the address or token is wrong
   $addon = Join-Path $Game "Interface\AddOns\ForeverPlan"

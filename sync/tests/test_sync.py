@@ -71,6 +71,19 @@ assert req('/v1/push?client=pc', body=gzip.compress(b'ForeverPlanDB = {\n["sales
 assert req('/v1/raw?client=pc&name=../../x.json.gz', body=gzip.compress(b'{}')) == 400
 assert req('/v1/push?client=pc', body=b'not gzip') == 400
 
+# ---- pairing: the right code works once
+code = fp_mini.pair()
+def denied(c):
+    try:
+        fp_client.get_token(url, c, 0)
+    except SystemExit:
+        return True
+assert denied('nope') and fp_client.get_token(url, code, 0) == 'secret-token' and denied(code)
+code = fp_mini.pair()
+for _ in range(fp_mini.PAIR_TRIES):
+    mini.pair('x')
+assert denied(code)
+
 # ---- two machines
 now = int(time.time())
 
@@ -137,6 +150,7 @@ open(f, 'wb').write(b'-- old version'); c.s['addon']['Gear.lua'] = hashlib.sha25
 running[0] = True; c.pull(); assert open(f, 'rb').read() == b'-- old version' and c.s['waiting']
 running[0] = False; c.pull(); assert open(f, 'rb').read() == src
 open(f, 'wb').write(b'-- my change'); c.pull(); assert open(f, 'rb').read() == b'-- my change' and c.s['held'] == ['Gear.lua']
-c.pull(adopt=True); assert open(f, 'rb').read() == src
+running[0] = True; c.pull(adopt=True); assert c.s['waiting'] and not c.s['held']       # adopted now, installed once WoW closes
+running[0] = False; c.pull(); assert open(f, 'rb').read() == src
 shutil.rmtree(TMP)
 print('sync: ok')

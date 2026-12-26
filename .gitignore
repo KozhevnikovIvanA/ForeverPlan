@@ -27,3 +27,8 @@ SavedVariables/
 __pycache__/
 *.pyc
 addon/ForeverPlan/GatherGear.lua
+
+# written by the sync helper on each machine (contain play data)
+addon/ForeverPlan/SyncData.lua
+sync/data/
+sync/client.json

@@ -1,0 +1,142 @@
+"""python3 sync/tests/test_sync.py : the server, the poller and the Mac client together, against a fake Battle.net and fake game folders"""
+import gzip, hashlib, http.server, json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+TMP = tempfile.mkdtemp(prefix='fpsync')
+os.environ['FP_DATA'], os.environ['FP_CLIENT_HOME'] = TMP + '/mini', TMP + '/clienthome'
+sys.path[:0] = [ROOT + '/sync', ROOT + '/tools/fpdb']
+import ah_poll, fp_client, fp_mini, fpdb, luasv, play
+
+# ---- saved-data parser
+s = 'A = {\n["a\\"b\\n"] = {1, 2.5, -3, true, "x\\195\\132", -- [3]\n},\n[5] = nil,\nk = false,\n}\nB = "s"\n'
+v = luasv.loads(s)
+assert v['A']['a"b\n'][:4] == [1, 2.5, -3, True] and v['A']['k'] is False and 5 not in v['A'] and v['B'] == 's', v
+assert luasv.loads('X = ' + luasv.dumps({'a': [1, {'b': 'q"\n\\'}], 7: -1.5, 'n': None}))['X'] == {'a': [1, {'b': 'q"\n\\'}], 7: -1.5}
+for cut in ('A = {', 'A = {1, "x', 'A = os.exit()'):
+    try:
+        luasv.loads(cut)
+        raise SystemExit('accepted: ' + cut)
+    except luasv.SVError:
+        pass
+
+# ---- poller against a fake Battle.net
+LM = {'v': 'Sat, 26 Dec 2026 20:13:26 GMT'}
+hits = []
+
+
+class Fake(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+    def do_POST(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b'{"access_token":"T","expires_in":86400}')
+
+    def do_GET(self):
+        hits.append(self.path)
+        assert self.headers['Authorization'] == 'Bearer T'
+        if self.headers.get('If-Modified-Since') == LM['v']:
+            self.send_response(304); self.end_headers(); return
+        self.send_response(200); self.send_header('Last-Modified', LM['v']); self.end_headers()
+        self.wfile.write(json.dumps({'auctions': [{'id': 1 if 'commod' in self.path else 2, 'item': {'id': 13510}, 'quantity': 2, 'unit_price': 5, 'time_left': 'LONG'}]}).encode())
+
+
+bnet = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Fake)
+threading.Thread(target=bnet.serve_forever, daemon=True).start()
+api = 'http://127.0.0.1:%d' % bnet.server_port
+os.makedirs(fp_mini.DATA)
+open(fp_mini.p('client_key.txt'), 'w').write('client id: ' + 'a' * 32 + '\nclient secret: ' + 'b' * 32)
+pol = ah_poll.Poller(fp_mini.DATA, lambda m: None, api=api, token_url=api + '/token')
+assert sorted(os.path.basename(f) for f in pol.poll())[0] == 'commodities_20261226-201326.json.gz'
+assert pol.poll() == [] and len(hits) == 8
+LM['v'] = 'Sat, 26 Dec 2026 21:13:26 GMT'
+assert len(pol.poll()) == 4
+
+# ---- server
+open(fp_mini.p('sync_token.txt'), 'w').write('secret-token\n')
+mini = fp_mini.Handler.mini = fp_mini.Mini()
+srv = fp_mini.ThreadingHTTPServer(('127.0.0.1', 0), fp_mini.Handler)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+url = 'http://127.0.0.1:%d' % srv.server_port
+
+
+def req(path, token='secret-token', body=None):
+    try:
+        return urllib.request.urlopen(urllib.request.Request(url + path, data=body, headers={'Authorization': 'Bearer ' + token})).status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+assert req('/v1/status', 'wrong') == 401 and req('/v1/status') == 200
+assert req('/v1/file?client=mac&name=../../sync/play.py') == 404 and req('/v1/manifest?client=../x') == 400
+assert req('/v1/push?client=pc', body=gzip.compress(b'ForeverPlanDB = {\n["sales"] = {')) == 400     # half-written file
+assert req('/v1/raw?client=pc&name=../../x.json.gz', body=gzip.compress(b'{}')) == 400
+assert req('/v1/push?client=pc', body=b'not gzip') == 400
+
+# ---- two machines
+now = int(time.time())
+
+
+def game(name, sv):
+    g = '%s/%s/_forever_' % (TMP, name)
+    os.makedirs(g + '/WTF/Account/A/SavedVariables'); shutil.copytree(ROOT + '/addon/ForeverPlan', g + '/Interface/AddOns/ForeverPlan')
+    f = g + '/WTF/Account/A/SavedVariables/ForeverPlan.lua'
+    open(f, 'w').write('ForeverPlanDB = ' + luasv.dumps(sv) + '\n')
+    os.utime(f, (now - 60, now - 60))
+    return g
+
+
+mail = lambda dt, money, subj='Auction successful: Flask (3)', **k: dict({'t': now - 5000 + dt, 'subj': subj, 'bid': 100, 'cut': 5, 'dep': 2, 'money': money, 'type': 'seller', 'item': 'Flask', 'char': 'Evan-'}, **k)
+pc = {'sales': [mail(0, 97), mail(2, 0), mail(900, 97, 'Auction successful: Belt')], 'posts': [{'t': now - 100, 'id': 5, 'q': 1, 'p': 9}], 'crafts': [],
+      'wealth': ['%d|500|0|1:2' % now], 'chars': {'Evan-': {'time': now, 'recipes': {'Alchemy': {'time': now, 'list': {17637: {'name': 'Flask', 'learned': True}}}}}},
+      'sync': {'t': {'trade': now}, 'out': {'trade': {'floors': {13510: 7}}}}, '_pk_log': '2026-12-26 20:00:00 buy 13468 x2 @700\x01x'}
+mac = {'client': {'record': False, 'id': 'mac'}, 'sales': [mail(4, 0), mail(1500, 97, 'Auction successful: Oil')], 'posts': [{'t': now - 50, 'id': 6, 'q': 1, 'p': 9}, {'t': now - 100, 'id': 5, 'q': 1, 'p': 9, 'src': 'pc'}],
+       'chars': {'Evan-': {'time': now}}, 'scans': {'x': {'time': 1}}}
+games = {'pc': game('pc', pc), 'mac': game('mac', mac)}
+running = [False]
+fp_client.wow_running = lambda: running[0]
+fp_client.log = lambda m: None
+
+
+def client(name):
+    home = TMP + '/home_' + name
+    os.makedirs(home, exist_ok=True)
+    fp_client.CONF, fp_client.STATE = home + '/client.json', home + '/state.json'
+    fp_client.save(fp_client.CONF, {'server': url, 'token': 'secret-token', 'name': name, 'game': games[name]})
+    return fp_client.Client()
+
+
+client('pc').once(); client('mac').once(); client('pc').once()
+got = {n: luasv.load(games[n] + '/Interface/AddOns/ForeverPlan/SyncData.lua')['ForeverPlan_Sync'] for n in games}
+assert [m['subj'] for m in got['mac']['sales']] == ['Auction successful: Belt'], got['mac']['sales']
+assert [m['subj'] for m in got['pc']['sales']] == ['Auction successful: Oil'], got['pc']['sales']
+assert [p['id'] for p in got['mac']['posts']] == [5] and [p['id'] for p in got['pc']['posts']] == [6]           # nothing comes back to its source
+assert got['mac']['set']['trade']['v'] == {'floors': {13510: 7}} and not got['pc']['set']
+assert got['mac']['chars']['Evan']['recipes']['Alchemy']['list'][17637]['name'] == 'Flask'
+
+# ---- the merged database
+assert mini.ingest_market() == 'ok'
+db = fpdb.connect(fp_mini.p('db', 'fp.sqlite'))
+assert db.execute('SELECT COUNT(*), SUM(money) FROM my_sale').fetchone() == (3, 291)
+assert db.execute('SELECT COUNT(*) FROM my_post').fetchone()[0] == 2 and db.execute('SELECT item_id, qty FROM my_buy').fetchall() == [(13468, 2)]
+assert db.execute("SELECT COUNT(*) FROM observation WHERE source='ingame_scan'").fetchone()[0] == 0              # the Mac is a reader
+assert db.execute("SELECT COUNT(*) FROM observation WHERE source LIKE 'api%'").fetchone()[0] == 4
+# an older snapshot from the PC's archive: the auction tables are rebuilt in time order
+old = gzip.compress(json.dumps({'auctions': [{'id': 1, 'item': {'id': 13510}, 'quantity': 9, 'unit_price': 5, 'time_left': 'LONG'}]}).encode())
+assert req('/v1/raw?client=pc&name=commodities_20261226-191326.json.gz', body=old) == 200
+assert 'waiting' in mini.ingest_market()
+mini.last_raw = 0
+assert mini.ingest_market() == 'ok'
+assert db.execute('SELECT qty, first_obs<last_obs FROM auction WHERE auction_id=1').fetchone()[0] == 9
+db.close()
+
+# ---- addon updates: nothing while WoW runs, never over a hand-made change, otherwise all files
+f = games['mac'] + '/Interface/AddOns/ForeverPlan/Gear.lua'
+c = client('mac'); c.pull()
+real = mini.addon_files
+new = dict(real()); src = open(ROOT + '/addon/ForeverPlan/Gear.lua', 'rb').read()
+open(f, 'wb').write(b'-- old version'); c.s['addon']['Gear.lua'] = hashlib.sha256(b'-- old version').hexdigest()
+running[0] = True; c.pull(); assert open(f, 'rb').read() == b'-- old version' and c.s['waiting']
+running[0] = False; c.pull(); assert open(f, 'rb').read() == src
+open(f, 'wb').write(b'-- my change'); c.pull(); assert open(f, 'rb').read() == b'-- my change' and c.s['held'] == ['Gear.lua']
+c.pull(adopt=True); assert open(f, 'rb').read() == src
+shutil.rmtree(TMP)
+print('sync: ok')

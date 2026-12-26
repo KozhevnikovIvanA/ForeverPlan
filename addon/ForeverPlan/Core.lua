@@ -1,7 +1,7 @@
 -- ForeverPlan Core.lua (v0.7.2)
 -- Rule: every key press / click performs at most ONE game action.
 local ADDON, ns = ...
-local VERSION = "0.62.3"
+local VERSION = "0.63.0"
 
 BINDING_HEADER_FOREVERPLAN = "ForeverPlan"
 BINDING_NAME_FOREVERPLAN_NEXT = "Plan: do next action"
@@ -109,6 +109,21 @@ function ns.DetectNeutralAH()
   return (P_[sz] or P_[mz] or P_[z]) and true or false
 end
 local function AHKey() return (GetRealmName() or "?") .. "-" .. (ns.ahNeutral and "Neutral" or (UnitFactionGroup("player") or "?")) end
+-- Client role (0.40, re-added on 0.60.1): each install (Windows PC, Mac) keeps its own SavedVariables. Only the
+-- "recording" client writes AH market data (full scans, price history, search history, seller and front tracking,
+-- price tape, market meter). A "reader" still searches the AH live, so the Builder, Trader, Snipe, buying and posting
+-- all work, but it saves no market data that could be mixed into the database. Your own activity (sales, posts,
+-- crafts, money) is still logged on every client.
+-- Default: Mac = reader, Windows = recorder. Change with /fp client record | read | name <id>.
+function ns.Client()
+  DB.client = DB.client or {}
+  local c = DB.client
+  local mac = IsMacClient and IsMacClient() and true or false
+  if c.record == nil then c.record = not mac end
+  if not c.id then c.id = mac and "mac" or "pc" end
+  return c
+end
+function ns.RecordAH() return DB ~= nil and ns.Client().record == true end
 
 local function CharDB()
   local k = CharKey()
@@ -517,7 +532,7 @@ local function SaveScanJob(job)
   job.key, job.neutral = key, ns.scanNeutral
   job.now = time()
   DB.scans[key] = { time = job.now, n = job.total, items = job.items, owners = job.owners, me = UnitName("player"),
-                    stride = 5, version = VERSION }
+                    stride = 5, version = VERSION, client = ns.Client().id }
   DB.hist[key] = DB.hist[key] or {}
   DB.scanLost = nil
   job.ids, job.hi = {}, 0
@@ -722,6 +737,10 @@ end
 function ns.StartScan()
   if not ns.ahOpen then P("open the auction house first") return end
   if ns.scanning then P("scan already running") return end
+  if not ns.RecordAH() then
+    P(("this client (%s) doesn't record AH data, so full scans are off here. Live searches still work. /fp client record makes it a recording client."):format(ns.Client().id))
+    return
+  end
   local wait = 900 - (time() - math.max(DB.lastFullScan or 0, DB.lastNeutralScan or 0))
   if wait > 0 then P(("last full scan was <15 min ago; server may ignore this (try in %d min)"):format(math.ceil(wait / 60))) end
   ns.scanning, ns.scanFirstData, ns.scanBest, ns.scanSaving, ns.scanClosedNoted = true, nil, nil, nil, nil
@@ -900,11 +919,13 @@ end
 
 local function SaveSample(id, kind, rows)
   if ns.ahNeutral then return end   -- neutral AH prices never go into the faction history
-  pcall(NoteSellers, id, rows)
-  pcall(SaveHistory, id, rows)
-  local okT, errT = pcall(ns.TapeRecord, id, rows)
-  if not okT then Log("tape: " .. tostring(errT)) end
-  if ns.MT and ns.MT.Record then local okM, errM = pcall(ns.MT.Record, id, rows); if not okM then Log("meter: " .. tostring(errM)) end end
+  if ns.RecordAH() then   -- reader client: no seller/front/search history, tape or meter saved (live results stay in ns.searchCache)
+    pcall(NoteSellers, id, rows)
+    pcall(SaveHistory, id, rows)
+    local okT, errT = pcall(ns.TapeRecord, id, rows)
+    if not okT then Log("tape: " .. tostring(errT)) end
+    if ns.MT and ns.MT.Record then local okM, errM = pcall(ns.MT.Record, id, rows); if not okM then Log("meter: " .. tostring(errM)) end end
+  end
   if ns.SN and ns.SN.Note then pcall(ns.SN.Note, id, rows) end
   if ns.SN and ns.SN.OwnWatch then pcall(ns.SN.OwnWatch, id, rows) end
   if ns.SN and ns.SN.DumpWatch then pcall(ns.SN.DumpWatch, id, rows) end
@@ -1960,7 +1981,7 @@ D.turnin = function(step, st)
         for i = 1, nc do
           local link = GetQuestItemLink and GetQuestItemLink("choice", i)
           local nm, _, _, _, _, _, _, _, _, _, sell = nil
-          if link then nm, _, _, _, _, _, _, _, _, _, sell = GetItemInfo(link) end
+          if link then nm, _, _, _, _, _, _, _, _, _, sell = ItemInfo(link) end
           local _, _, cnt = GetQuestItemInfo("choice", i)
           local v = (sell or 0) * (cnt or 1)
           names[#names + 1] = ("%s x%d=%d"):format(tostring(nm or link or i), cnt or 1, v)
@@ -4757,6 +4778,9 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
       end
     end
     DB.version = VERSION
+    if not ns.Client().record then
+      C_Timer.After(5, function() P(("client %s is a |cffffcc00reader|r: live AH searches only, no market data saved (/fp client)"):format(ns.Client().id)) end)
+    end
     for _, k in ipairs({ "scans", "hist", "items", "vendor", "samples", "log", "chars", "ui", "trainer", "sales", "seenMail", "owned", "sweepBought" }) do DB[k] = DB[k] or {} end
     DB.ui.pos, DB.ui.hide = DB.ui.pos or {}, DB.ui.hide or {}
     DB.proposal = nil   -- a proposal is only valid in the session that priced it
@@ -4851,7 +4875,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2, a3)
         P(("the last scan was lost when the AH closed: press Scan %s"):format(wait <= 5 and "now" or ("from " .. date("%H:%M", time() + wait))))
       end
     end
-    if DB.ui.autoscan == true and not ns.ahNeutral and time() - (DB.lastFullScan or 0) >= 900 then
+    if DB.ui.autoscan == true and not ns.ahNeutral and ns.RecordAH() and time() - (DB.lastFullScan or 0) >= 900 then
       C_Timer.After(2, function() if ns.ahOpen and not ns.scanning then P("auto-scan (15+ min since last)"); Log("auto-scan on AH open") ns.StartScan() end end)
     end
     C_Timer.After(1, function()
@@ -8205,14 +8229,16 @@ do
                             qty = math.floor(c.e.casts * c.e.mk.per) }
     end
     steps[#steps + 1] = { type = "craft", prof = p.prof, recipeID = p.rid, itemID = p.r.out, name = p.r.name, qty = p.n }
-    local bind = select(14, GetItemInfo(p.r.out))
+    local bind = select(14, ItemInfo(p.r.out))   -- the global GetItemInfo is gone in Forever
     if bind ~= 1 then steps[#steps + 1] = { type = "post", itemID = p.r.out, qty = p.n, minUnit = math.ceil(p.unit / CUT) } end
     return steps
   end
   function BB.Start(phase, steps, p)
     local s = S()
+    -- build everything first: if it fails, the old batch is left as it was instead of half-replaced
+    local cs = p and BB.CraftSteps(p)
     s.phase, s.steps, s.i, s.st = phase, steps, 1, {}
-    if p then s.unit, s.out, s.made, s.craftSteps, s.cash, s.spent = p.unit, p.r.out, time(), BB.CraftSteps(p), p.cash, {} end
+    if p then s.unit, s.out, s.made, s.craftSteps, s.cash, s.spent = p.unit, p.r.out, time(), cs, p.cash, {} end
     Log(("builder: %s phase, %d steps, %d x %s"):format(phase, #steps, BB.Qty(), BB.Name()))
     ns.Refresh()
   end
@@ -13977,11 +14003,23 @@ SlashCmdList.FOREVERPLAN = function(msg)
     P("back to the Plan.lua plan"); ns.Refresh()
   elseif msg == "auto off" then ForeverPlan_Policy.planner = ForeverPlan_Policy.planner or {}; ForeverPlan_Policy.planner.autoPropose = false; P("auto-propose off (until /reload)")
   elseif msg == "auto on" then ForeverPlan_Policy.planner = ForeverPlan_Policy.planner or {}; ForeverPlan_Policy.planner.autoPropose = true; P("auto-propose on")
+  elseif msg == "client" or msg:match("^client ") then
+    local cl = ns.Client()
+    local a2 = msg:match("^client%s+(.+)$")
+    if a2 == "record" then cl.record = true
+    elseif a2 == "read" then cl.record = false
+    elseif a2 and a2:match("^name %S+$") then cl.id = a2:match("^name (%S+)$")
+    elseif a2 then P("/fp client [record|read|name <id>]") end
+    P(("client %s: %s"):format(cl.id, cl.record and "|cff55ff55records AH data|r (scans, price and search history, sellers)"
+      or "|cffffcc00reader|r - live AH searches only, no market data saved (scans off)"))
+  elseif msg == "sync" then P(ns.SY and ns.SY.Status() or "sync: Sync.lua is not loaded (restart WoW)")
+  elseif msg == "sync mine" then P(ns.SY and ns.SY.Mine() or "sync: Sync.lua is not loaded (restart WoW)")
   elseif msg == "status" then
     local c = CharDB()
     local n = 0
     for _ in pairs(c.recipes) do n = n + 1 end
-    P(("v%s | char %s | %d professions exported | last scan %s"):format(VERSION, CharKey(), n,
+    P(("v%s | char %s | client %s (%s) | %d professions exported | last scan %s"):format(VERSION, CharKey(), ns.Client().id,
+      ns.Client().record and "records AH" or "reader", n,
       DB.lastFullScan and (math.floor((time() - DB.lastFullScan) / 60) .. " min ago") or "never"))
   else
     P("/fp [show|hide] [plan|sweep|rep] | scan | next | sweep | rep | skip | reset | graph | status | autoscan on|off")

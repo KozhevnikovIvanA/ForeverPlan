@@ -76,4 +76,5 @@ The connection is plain HTTP with a secret token, meant for the home network. Do
 ```
 python3 sync/tests/test_sync.py
 lua5.1 sync/tests/test_addon.lua
+lua5.1 sync/tests/test_gather.lua
 ```

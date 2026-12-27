@@ -599,21 +599,23 @@ function G.Rank()
   end
   G.hidden = 0
   for _, c in pairs(G.cands) do
-    local touched = G.Contacted(c)     -- filters are for picking new people
-    local hide = not touched and ((g.f60 and c.level and c.level < 60) or (g.fDistinct and c.class and have[c.class]) or (g.fKey and not G.HasKey(c)))
-    -- role filter: shown if their role, or any role they listed, is ticked
+    local touched = G.Contacted(c)
     local fr = g.fRole
-    if not hide and not touched and fr and (fr.tank == false or fr.heal == false or fr.dps == false) then
-      local ok = c.role and fr[c.role] ~= false
-      if not ok and c.roles then for _, r in ipairs(ROLES) do if c.roles[r] and fr[r] ~= false then ok = true; if not c.roleUser then c.role = r end end end end
-      hide = not ok
-    end
-    if hide and c.state ~= "decision" then if c.state == "new" or c.state == "noreply" then G.hidden = G.hidden + 1 end
-    else
+    -- settle the role first, so the role filter goes by the role the row shows
     if touched then     -- keep the role they were asked for
     elseif c.roles and not c.roleUser then
+      if not c.role or (fr and fr[c.role] == false) then
+        for _, r in ipairs(ROLES) do if c.roles[r] and not (fr and fr[r] == false) then c.role = r end end
+      end
       for _, r in ipairs(ROLES) do if c.roles[r] and need[r] and need[r] > 0 and not (fr and fr[r] == false) then c.role = r; break end end
     elseif not c.roleFix then local gr = G.GearRole(c); if gr then c.role, c.roleGear = gr, true end end
+    -- 60 only, distinct class and key are for picking new people; the role filter goes for everyone
+    local hide = not touched and ((g.f60 and c.level and c.level < 60) or (g.fDistinct and c.class and have[c.class]) or (g.fKey and not G.HasKey(c)))
+    if not hide and fr and (fr.tank == false or fr.heal == false or fr.dps == false) then
+      hide = not c.role or fr[c.role] == false
+    end
+    if hide then if touched or c.state == "new" or c.state == "noreply" then G.hidden = G.hidden + 1 end
+    else
     local s, why = G.Score(c, need, keyUnmet)
     if s then c.score, c.why = s, why; list[#list + 1] = c end
     end
@@ -1147,7 +1149,7 @@ function G.Build()
       if b:GetChecked() then g.fRole[r] = nil else g.fRole[r] = false end
       G.off = 0; G.Dirty()
     end)
-    cb:SetScript("OnEnter", function(b) GameTooltip:SetOwner(b, "ANCHOR_TOP"); GameTooltip:AddLine("Show " .. ROLE_LABEL[r] .. "s", 1, 1, 1); GameTooltip:AddLine("Untick to hide them. Someone listed for several roles shows if any of them is ticked.", 0.9, 0.9, 0.9, true); GameTooltip:Show() end)
+    cb:SetScript("OnEnter", function(b) GameTooltip:SetOwner(b, "ANCHOR_TOP"); GameTooltip:AddLine("Show " .. ROLE_LABEL[r] .. "s", 1, 1, 1); GameTooltip:AddLine("Untick to hide them, also those you already asked. Someone new who listed several roles shows if any of them is ticked.", 0.9, 0.9, 0.9, true); GameTooltip:Show() end)
     cb:SetScript("OnLeave", function() GameTooltip:Hide() end)
     local t = Txt(f, "s"); t:SetPoint("LEFT", cb, "RIGHT", 0, 0); t:SetText(RoleText(r))
     G.fRoleChk[r] = cb
@@ -1306,7 +1308,9 @@ function G.Fill()
   local nsel = 0
   for _, c in ipairs(list) do if c.sel then nsel = nsel + 1 end end
   G.listEmpty:SetShown(#list == 0)
-  if #list == 0 then
+  if #list == 0 and (G.hidden or 0) > 0 then
+    G.listEmpty:SetText("Everyone is hidden by the filters above. Tick a role, or untick another filter.")
+  elseif #list == 0 then
     G.listEmpty:SetText(("No one yet. Click Search Group Finder: players listed on their own for %s rank first.\n" ..
       "Searches made in Blizzard's Group Finder window are read too, and so are whispers about the group."):format(t.name))
   end

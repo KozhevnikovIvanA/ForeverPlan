@@ -549,6 +549,8 @@ function G.StatusText(c)
   if st == "decision" then return "|cffffcc00replied|r" end
   if st == "invited" then return "|cff59d9ffinvited|r" end
   if st == "whispered" then return "|cff59d9ffwhispered|r" end
+  if st == "busy" then return "|cff888888in a group|r" end
+  if st == "gone" then return "|cff888888offline|r" end
   if st == "expired" or st == "noreply" then return "|cffaaaaaano answer|r" end
 end
 -- remember why they were picked when first contacted
@@ -598,26 +600,28 @@ function G.Rank()
     for _, unit in pairs(G.Members()) do local _, cl = UnitClass(unit); if cl then have[cl] = true end end
   end
   G.hidden = 0
-  for _, c in pairs(G.cands) do
-    local touched = G.Contacted(c)     -- filters are for picking new people
-    local hide = not touched and ((g.f60 and c.level and c.level < 60) or (g.fDistinct and c.class and have[c.class]) or (g.fKey and not G.HasKey(c)))
-    -- role filter: shown if their role, or any role they listed, is ticked
+  for _, c in pairs(G.cands) do if not G.Unlisted(c) then
+    local touched = G.Contacted(c)
     local fr = g.fRole
-    if not hide and not touched and fr and (fr.tank == false or fr.heal == false or fr.dps == false) then
-      local ok = c.role and fr[c.role] ~= false
-      if not ok and c.roles then for _, r in ipairs(ROLES) do if c.roles[r] and fr[r] ~= false then ok = true; if not c.roleUser then c.role = r end end end end
-      hide = not ok
-    end
-    if hide and c.state ~= "decision" then if c.state == "new" or c.state == "noreply" then G.hidden = G.hidden + 1 end
-    else
+    -- settle the role first, so the role filter goes by the role the row shows
     if touched then     -- keep the role they were asked for
     elseif c.roles and not c.roleUser then
+      if not c.role or (fr and fr[c.role] == false) then
+        for _, r in ipairs(ROLES) do if c.roles[r] and not (fr and fr[r] == false) then c.role = r end end
+      end
       for _, r in ipairs(ROLES) do if c.roles[r] and need[r] and need[r] > 0 and not (fr and fr[r] == false) then c.role = r; break end end
     elseif not c.roleFix then local gr = G.GearRole(c); if gr then c.role, c.roleGear = gr, true end end
+    -- 60 only, distinct class and key are for picking new people; the role filter goes for everyone
+    local hide = not touched and ((g.f60 and c.level and c.level < 60) or (g.fDistinct and c.class and have[c.class]) or (g.fKey and not G.HasKey(c)))
+    if not hide and fr and (fr.tank == false or fr.heal == false or fr.dps == false) then
+      hide = not c.role or fr[c.role] == false
+    end
+    if hide then if touched or c.state == "new" or c.state == "noreply" then G.hidden = G.hidden + 1 end
+    else
     local s, why = G.Score(c, need, keyUnmet)
     if s then c.score, c.why = s, why; list[#list + 1] = c end
     end
-  end
+  end end
   table.sort(list, function(a, b) if a.score ~= b.score then return a.score > b.score end return a.name < b.name end)
   G.order = list
   return list
@@ -776,14 +780,55 @@ function G.GFMember(rid, log)
   return role, class, roles, extra
 end
 
+-- not looking for a group any more: someone new drops off the list, someone you already asked is only hidden,
+-- so the history is there if they list again. People who whispered you never needed a listing.
+function G.Unlist(name)
+  local c = G.cands[name]
+  if not c or c.off or (c.src ~= 1 and c.src ~= 2) then return false end
+  if G.Contacted(c) then c.off = true
+  elseif c.state == "new" or c.state == "noreply" then G.cands[name] = nil
+  else return false end
+  return true
+end
+-- still shown although unlisted: in your group, or an answer is pending
+function G.Unlisted(c)
+  return c.off and c.state ~= "whispered" and c.state ~= "invited" and c.state ~= "decision" and not G.Members()[c.name]
+end
+-- the game keeps the listings of the last search up to date: taken down, or no longer alone
+function G.CheckListed()
+  if not (C_LFGList and C_LFGList.GetSearchResultInfo) then return 0 end
+  local gone = {}
+  for name, c in pairs(G.cands) do
+    if c.rid and not c.off then
+      local ok, info = pcall(C_LFGList.GetSearchResultInfo, c.rid)
+      info = ok and G.Clean(info) or nil
+      if type(info) == "table" and (not info.leaderName or G.Short(info.leaderName) == name)
+         and (info.isDelisted or (info.numMembers or 1) > 1) then gone[#gone + 1] = name end
+    end
+  end
+  local n = 0
+  for _, name in ipairs(gone) do if G.Unlist(name) then n = n + 1 end end
+  if n > 0 then G.Log("gf no longer listed " .. table.concat(gone, ", ")) end
+  return n
+end
+
 function G.OnGFResults()
   local ok, n, results = pcall(C_LFGList.GetSearchResults)
   if not ok then G.Log("gf results error " .. tostring(n)); return end
+  local own = G.gfT and time() - G.gfT <= 15
+  -- after a /reload the game sends the last results again: work out the instance's ids anew
+  if not own or not G.gfIds then
+    local m = G.GFActivities()
+    G.gfIds = {}
+    for _, id in ipairs(m and m.ids or {}) do G.gfIds[id] = true end
+  end
   results = results or {}
   local solo, soloHere, groups, added = 0, 0, 0, 0
   local listed, hiddenN = {}, 0
   results = G.Clean(results) or {}
+  local lastRid = 0
   for i, rid in ipairs(results) do
+    lastRid = math.max(lastRid, tonumber(rid) or 0)
     local okI, info = pcall(C_LFGList.GetSearchResultInfo, rid)
     info = okI and G.Clean(info) or nil
     if info and not info.leaderName then hiddenN = hiddenN + 1; info = nil end
@@ -813,6 +858,7 @@ function G.OnGFResults()
           local role, class, roles, extra = G.GFMember(rid, i <= 2)
           local isNew = not G.cands[name]
           local c = G.Touch(name, nil, full)
+          c.rid, c.off = rid, nil
           c.class = class or c.class
           if roles and next(roles) then c.roles = roles; c.roleFix = true
           elseif GF_ROLE[role or ""] then c.role, c.roleFix = GF_ROLE[role], true end
@@ -838,16 +884,19 @@ function G.OnGFResults()
       end
     end
   end
-  -- after our own search: people no longer listed (and not contacted) drop off the list
+  -- after our own search: people who weren't in it are no longer listed. Not when the game hid some names.
   local dropped = 0
-  if G.gfT and time() - G.gfT <= 15 then
-    for k, c in pairs(G.cands) do
-      if (c.src == 1 or c.src == 2) and (c.state == "new" or c.state == "noreply") and not G.Contacted(c) and not listed[k] then G.cands[k] = nil; dropped = dropped + 1 end
-    end
+  if own and hiddenN == 0 then
+    local missing = {}
+    for k in pairs(G.cands) do if not listed[k] then missing[#missing + 1] = k end end
+    for _, k in ipairs(missing) do if G.Unlist(k) then dropped = dropped + 1 end end
   end
-  G.gf = { n = #results, solo = solo, soloHere = soloHere, groups = groups, t = time() }
+  dropped = dropped + G.CheckListed()
+  -- the same results sent again are not a new search, so they keep its time
+  local again = not own and G.gf and G.gf.rid == lastRid
+  G.gf = { n = #results, solo = solo, soloHere = soloHere, groups = groups, t = again and G.gf.t or time(), rid = lastRid }
   G.Note(("Group Finder: %d new"):format(added))
-  G.Log(("gf results %d, solo %d (%d here), groups here %d, new %d, delisted %d, hidden %d"):format(#results, solo, soloHere, groups, added, dropped, hiddenN))
+  G.Log(("gf results %d of %s, solo %d (%d here), groups here %d, new %d, delisted %d, hidden %d"):format(#results, tostring(n), solo, soloHere, groups, added, dropped, hiddenN))
   if hiddenN > 0 and solo == 0 then G.Note("Game hides Group Finder data here (combat/instance)") end
 end
 
@@ -888,6 +937,7 @@ end
 
 function G.Tick()
   local now = time()
+  G.CheckListed()
   for _, c in pairs(G.cands) do
     if c.state == "whispered" and now - (c.sentT or now) > WAIT_S then c.state = "noreply"; G.Log("noreply " .. c.name) end
     if c.state == "invited" and now - (c.invT or now) > INVITE_S and not G.Members()[c.name] then c.state = "expired"; G.Log("expired " .. c.name) end
@@ -1147,7 +1197,7 @@ function G.Build()
       if b:GetChecked() then g.fRole[r] = nil else g.fRole[r] = false end
       G.off = 0; G.Dirty()
     end)
-    cb:SetScript("OnEnter", function(b) GameTooltip:SetOwner(b, "ANCHOR_TOP"); GameTooltip:AddLine("Show " .. ROLE_LABEL[r] .. "s", 1, 1, 1); GameTooltip:AddLine("Untick to hide them. Someone listed for several roles shows if any of them is ticked.", 0.9, 0.9, 0.9, true); GameTooltip:Show() end)
+    cb:SetScript("OnEnter", function(b) GameTooltip:SetOwner(b, "ANCHOR_TOP"); GameTooltip:AddLine("Show " .. ROLE_LABEL[r] .. "s", 1, 1, 1); GameTooltip:AddLine("Untick to hide them, also those you already asked. Someone new who listed several roles shows if any of them is ticked.", 0.9, 0.9, 0.9, true); GameTooltip:Show() end)
     cb:SetScript("OnLeave", function() GameTooltip:Hide() end)
     local t = Txt(f, "s"); t:SetPoint("LEFT", cb, "RIGHT", 0, 0); t:SetText(RoleText(r))
     G.fRoleChk[r] = cb
@@ -1306,7 +1356,9 @@ function G.Fill()
   local nsel = 0
   for _, c in ipairs(list) do if c.sel then nsel = nsel + 1 end end
   G.listEmpty:SetShown(#list == 0)
-  if #list == 0 then
+  if #list == 0 and (G.hidden or 0) > 0 then
+    G.listEmpty:SetText("Everyone is hidden by the filters above. Tick a role, or untick another filter.")
+  elseif #list == 0 then
     G.listEmpty:SetText(("No one yet. Click Search Group Finder: players listed on their own for %s rank first.\n" ..
       "Searches made in Blizzard's Group Finder window are read too, and so are whispers about the group."):format(t.name))
   end

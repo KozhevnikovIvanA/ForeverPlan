@@ -1,5 +1,7 @@
--- lua5.1 sync/tests/test_gather.lua : the Gather list's filters, against a small stand-in for the game
-function time() return 1798000000 end
+-- lua5.1 sync/tests/test_gather.lua : the Gather list's filters and Group Finder listings, against a small stand-in for the game
+local now = 1798000000
+function time() return now end
+date = os.date
 function UnitName() return "Me" end
 SlashCmdList = {}
 function CreateFrame() return { RegisterEvent = function() end, SetScript = function() end } end
@@ -45,4 +47,49 @@ eq(shown(tank, { Guess = { role = "dps" } }), "Guess=tank", "gear says tank")
 -- the other filters still leave people alone once asked
 G.DB().f60 = true
 eq(shown({}, { Low = { role = "dps", level = 58 }, LowAsked = { role = "dps", level = 58, sentT = 1, state = "whispered" } }), "LowAsked=dps", "60 only")
-print("gather filters ok")
+
+-- Group Finder: only people who are still listed on their own stay
+G.DB().f60, G.DB().fRole = false, nil
+G.T = function() return { name = "Strat", size = 5, tank = 1, heal = 1, dps = 3, words = {}, cat = 2, actId = 1603 } end
+local res, info = {}, {}
+local function list(id, name, extra)
+  info[id] = { leaderName = name, numMembers = 1, activityIDs = { 1603 }, isDelisted = false }
+  for k, v in pairs(extra or {}) do info[id][k] = v end
+  res[#res + 1] = id
+end
+C_LFGList = { Search = function() end, GetAvailableCategories = function() return {} end,
+  GetActivityInfoTable = function() return { fullName = "Stratholme" } end,
+  GetSearchResults = function() return #res, res end, GetSearchResultInfo = function(id) return info[id] end,
+  GetSearchResultPlayerInfo = function() return { assignedRole = "TANK", classFilename = "WARRIOR", level = 60 } end }
+local function names()
+  local l = {}
+  for _, c in ipairs(G.Rank()) do l[#l + 1] = c.name end
+  table.sort(l); return table.concat(l, " ")
+end
+G.cands = {}
+G.GFSearch(); for i, n in ipairs({ "Asked", "Busy", "Joined", "New", "Stays", "Waits" }) do list(i, n) end; G.OnGFResults()
+eq(names(), "Asked Busy Joined New Stays Waits", "all listed"); eq(G.gf.soloHere, 6, "listed for this")
+local function ask(n, st) G.cands[n].sentT, G.cands[n].state = now, st end
+ask("Asked", "declined"); ask("Busy", "busy"); ask("Joined", "joined"); ask("Waits", "whispered")
+eq(G.StatusText(G.cands.Busy), "|cff888888in a group|r", "busy")
+
+-- a listing taken down, or turned into a group, goes without a new search
+info[4].isDelisted = true; info[2].numMembers = 3
+G.Tick(); eq(names(), "Asked Joined Stays Waits", "taken down")
+
+-- the same results sent again after a /reload: still for this instance, and not a new search
+local t = G.gf.t
+now = now + 100; G.gfIds, G.gfT = nil, nil
+G.OnGFResults(); eq(G.gf.soloHere, 4, "for this instance after a reload"); eq(G.gf.t, t, "time of the real search")
+eq(names(), "Asked Joined Stays Waits", "sent again")
+
+-- a search that hides names proves nothing; a full one does, but a pending answer stays
+res, info = {}, {}; G.GFSearch(); list(11, "Stays"); list(12, nil); G.OnGFResults()
+eq(names(), "Asked Joined Stays Waits", "names hidden")
+res, info = {}, {}; G.GFSearch(); list(21, "Stays"); G.OnGFResults()
+eq(names(), "Stays Waits", "no longer listed")
+G.Members = function() return { Joined = "party1" } end; UnitClass = function() end
+eq(names(), "Joined Stays Waits", "group members stay"); G.Members = function() return {} end
+res, info = {}, {}; G.GFSearch(); list(31, "Stays"); list(32, "Asked"); G.OnGFResults()
+eq(names(), "Asked Stays Waits", "listed again"); eq(G.cands.Asked.state, "declined", "history kept")
+print("gather ok")

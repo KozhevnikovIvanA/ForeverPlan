@@ -171,6 +171,38 @@ function G.SetDName(v)
   g.dname[t.name] = v ~= "" and v ~= G.DefName(t) and v or nil
 end
 
+-- ---------- where people are ----------
+-- the zone(s) at each instance's entrance, by a part of its name; the first match counts
+local BRM = { "Blackrock Mountain", "Burning Steppes", "Searing Gorge", "Blackrock Spire", "Blackrock Depths" }
+local PLACES = {
+  { "stratholme", "Eastern Plaguelands" }, { "scholomance", "Western Plaguelands" }, { "dire maul", "Feralas" },
+  { "blackrock", BRM }, { "ubrs", BRM }, { "lbrs", BRM }, { "molten core", BRM }, { "blackwing", BRM },
+  { "ony", "Dustwallow Marsh" }, { "hyjal", "Mount Hyjal" }, { "blackmaw", "Azshara" }, { "shaper's terrace", "Un'Goro Crater" },
+  { "alcaz", "Dustwallow Marsh" }, { "krol'dok", "Riverglades" }, { "drowned city", "Stranglethorn Vale" }, { "dalaran", "Alterac Mountains" },
+  { "excavation site", "Wetlands" }, { "ruins of lordaeron", { "Tirisfal Glades", "Undercity" } }, { "hall of thanes", { "Ironforge", "Dun Morogh" } },
+  { "ragefire", "Orgrimmar" }, { "wailing", "The Barrens" }, { "razorfen", "The Barrens" }, { "deadmines", "Westfall" }, { "shadowfang", "Silverpine Forest" },
+  { "blackfathom", "Ashenvale" }, { "stockade", "Stormwind City" }, { "gnomeregan", "Dun Morogh" }, { "scarlet", "Tirisfal Glades" },
+  { "uldaman", "Badlands" }, { "zul'farrak", "Tanaris" }, { "maraudon", "Desolace" }, { "sunken temple", "Swamp of Sorrows" }, { "atal'hakkar", "Swamp of Sorrows" },
+}
+-- the zones for the picked instance, or nil when they aren't known
+function G.Places(t)
+  t = t or G.T()
+  local low = t.name:lower()
+  for _, p in ipairs(PLACES) do if low:find(p[1], 1, true) then return type(p[2]) == "table" and p[2] or { p[2] } end end
+  return t.zone and { t.zone } or nil
+end
+-- at the entrance's zone, or already inside; nil when the zones aren't known
+function G.Near(c)
+  local t = G.T()
+  local places = G.Places(t)
+  if not places then return nil end
+  if not c.area then return false end
+  local function plain(s) return (s:lower():gsub("^the ", "")) end
+  local area = plain(c.area)
+  for _, z in ipairs(places) do if plain(z) == area then return true end end
+  return plain(t.name):find(area, 1, true) ~= nil
+end
+
 function G.Slots()
   local t, g = G.T(), G.DB()
   local s = g.slots[t.key] or {}
@@ -611,11 +643,12 @@ function G.Rank()
       end
       for _, r in ipairs(ROLES) do if c.roles[r] and need[r] and need[r] > 0 and not (fr and fr[r] == false) then c.role = r; break end end
     elseif not c.roleFix then local gr = G.GearRole(c); if gr then c.role, c.roleGear = gr, true end end
-    -- 60 only, distinct class and key are for picking new people; the role filter goes for everyone
+    -- 60 only, distinct class and key are for picking new people; the role and location filters go for everyone
     local hide = not touched and ((g.f60 and c.level and c.level < 60) or (g.fDistinct and c.class and have[c.class]) or (g.fKey and not G.HasKey(c)))
     if not hide and fr and (fr.tank == false or fr.heal == false or fr.dps == false) then
       hide = not c.role or fr[c.role] == false
     end
+    if not hide and g.fNear and G.Near(c) == false then hide = true end
     if hide then if touched or c.state == "new" or c.state == "noreply" then G.hidden = G.hidden + 1 end
     else
     local s, why = G.Score(c, need, keyUnmet)
@@ -803,7 +836,12 @@ function G.CheckListed()
       local ok, info = pcall(C_LFGList.GetSearchResultInfo, c.rid)
       info = ok and G.Clean(info) or nil
       if type(info) == "table" and (not info.leaderName or G.Short(info.leaderName) == name)
-         and (info.isDelisted or (info.numMembers or 1) > 1) then gone[#gone + 1] = name end
+         and (info.isDelisted or (info.numMembers or 1) > 1) then gone[#gone + 1] = name
+      elseif type(info) == "table" and info.leaderName and C_LFGList.GetSearchResultPlayerInfo then     -- they may have moved
+        local okP, p = pcall(C_LFGList.GetSearchResultPlayerInfo, c.rid, 1)
+        p = okP and G.Clean(p) or nil
+        if type(p) == "table" and p.areaName and p.areaName ~= "" then c.area = p.areaName end
+      end
     end
   end
   local n = 0
@@ -875,8 +913,8 @@ function G.OnGFResults()
           c.acts = table.concat(names, ", ")
           c.note = cm
           c.title = info.name and info.name ~= "" and info.name or nil
-          local where = extra and extra.area and extra.area ~= "" and (extra.area .. ": ") or ""
-          c.msg = (c.level and c.level ~= 60 and ("lvl " .. c.level .. " ") or "") .. (cm or (where .. (here and "listed for this" or "listed")))
+          if extra and extra.area and extra.area ~= "" then c.area = extra.area end
+          c.msg = (c.level and c.level ~= 60 and ("lvl " .. c.level .. " ") or "") .. (cm or (here and "listed for this" or "listed"))
           local k = cm and G.ParseKey(cm:lower())
           if k ~= nil then c.key = k end
           if isNew then added = added + 1 end
@@ -1039,7 +1077,7 @@ end
 function G.Build()
   local f = CreateFrame("Frame", "ForeverPlanGatherFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
   G.f = f
-  f:SetSize(984, 600)
+  f:SetSize(1084, 600)
   f:SetPoint("CENTER")
   f:SetFrameStrata("MEDIUM")
   if f.SetBackdrop then
@@ -1165,7 +1203,7 @@ function G.Build()
   G.decEmpty = Txt(f, "s", 0.55, 0.55, 0.55); G.decEmpty:SetPoint("TOPLEFT", 12, -130)
   G.decEmpty:SetText("Replies to your whispers appear here.")
   for i = 1, 4 do
-    local row = CreateFrame("Frame", nil, f); row:SetSize(960, 22); row:SetPoint("TOPLEFT", 12, -106 - i * 22)
+    local row = CreateFrame("Frame", nil, f); row:SetSize(1060, 22); row:SetPoint("TOPLEFT", 12, -106 - i * 22)
     row.t = Txt(row, "s"); row.t:SetPoint("LEFT", 0, 0); row.t:SetWidth(570); row.t:SetWordWrap(false)
     row.ok = Btn(row, 120, 20, "Approve and invite", function() if row.c then G.Approve(row.c) end end)
     row.ok:SetPoint("LEFT", 576, 0)
@@ -1175,7 +1213,7 @@ function G.Build()
   end
 
   -- ranked list: columns
-  local COL = { chk = 0, role = 24, name = 108, class = 258, gear = 326, gs = 374, stat = 412, ep = 482, note = 516, why = 728, tell = 798, inv = 856, both = 904 }
+  local COL = { chk = 0, role = 24, name = 108, class = 258, gear = 326, gs = 374, stat = 412, ep = 482, loc = 516, note = 624, why = 828, tell = 898, inv = 956, both = 1004 }
   local lh = Txt(f, "s", 1, 0.82, 0); lh:SetPoint("TOPLEFT", 12, -204); lh:SetText("Candidates")
   local function Filter(key, label, x, tip)
     local cb = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate"); cb:SetSize(20, 20); cb:SetPoint("TOPLEFT", x, -199)
@@ -1203,16 +1241,25 @@ function G.Build()
     G.fRoleChk[r] = cb
     rx = rx + (r == "heal" and 70 or 62)
   end
+  G.fNearChk = Filter("fNear", "Near dungeon", rx, "")
+  G.fNearChk:SetScript("OnEnter", function(b)
+    local places = G.Places()
+    GameTooltip:SetOwner(b, "ANCHOR_TOP"); GameTooltip:AddLine("Show only players near " .. G.T().name, 1, 1, 1, true)
+    if places then GameTooltip:AddLine("In " .. table.concat(places, ", ") .. ", or already inside. Players whose location isn't known are hidden.", 0.9, 0.9, 0.9, true)
+    else GameTooltip:AddLine("The addon doesn't know which zone this one is in, so the filter does nothing here.", 1, 0.5, 0.3, true) end
+    GameTooltip:Show()
+  end)
+  rx = rx + 104
   G.hiddenT = Txt(f, "s", 0.6, 0.6, 0.6); G.hiddenT:SetPoint("TOPLEFT", rx + 2, -204)
   G.gearT = Txt(f, "s", 0.8, 0.8, 0.8); G.gearT:SetPoint("TOPRIGHT", -14, -204); G.gearT:SetWidth(170); G.gearT:SetJustifyH("RIGHT"); G.gearT:SetWordWrap(false)
-  local hdr = CreateFrame("Frame", nil, f); hdr:SetSize(960, 18); hdr:SetPoint("TOPLEFT", 12, -220)
+  local hdr = CreateFrame("Frame", nil, f); hdr:SetSize(1060, 18); hdr:SetPoint("TOPLEFT", 12, -220)
   local hbg = hdr:CreateTexture(nil, "BACKGROUND"); hbg:SetAllPoints(); hbg:SetColorTexture(1, 1, 1, 0.08)
-  for _, h in ipairs({ { "role", "Role (click)" }, { "name", "Name" }, { "class", "Class" }, { "gear", "Avg ilvl" }, { "gs", "GS v" }, { "stat", "Main stat" }, { "ep", "Epic" }, { "note", "Note" }, { "why", "Status / why" } }) do
+  for _, h in ipairs({ { "role", "Role (click)" }, { "name", "Name" }, { "class", "Class" }, { "gear", "Avg ilvl" }, { "gs", "GS v" }, { "stat", "Main stat" }, { "ep", "Epic" }, { "loc", "Location" }, { "note", "Note" }, { "why", "Status / why" } }) do
     local t = Txt(hdr, "s", 0.7, 0.7, 0.7); t:SetPoint("LEFT", COL[h[1]] + 2, 0); t:SetText(h[2])
   end
   G.listEmpty = Txt(f, "s", 0.55, 0.55, 0.55); G.listEmpty:SetPoint("TOPLEFT", 14, -246); G.listEmpty:SetWidth(740); G.listEmpty:SetJustifyV("TOP")
   for i = 1, 10 do
-    local row = CreateFrame("Frame", nil, f); row:SetSize(960, 22); row:SetPoint("TOPLEFT", 12, -218 - i * 22)
+    local row = CreateFrame("Frame", nil, f); row:SetSize(1060, 22); row:SetPoint("TOPLEFT", 12, -218 - i * 22)
     row.bg = row:CreateTexture(nil, "BACKGROUND"); row.bg:SetAllPoints(); row.bg:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.04 or 0)
     row.hl = row:CreateTexture(nil, "HIGHLIGHT"); row.hl:SetAllPoints(); row.hl:SetColorTexture(1, 0.82, 0, 0.10)
     row.chk = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate"); row.chk:SetSize(22, 22); row.chk:SetPoint("LEFT", COL.chk, 0)
@@ -1231,7 +1278,8 @@ function G.Build()
     row.gs = Txt(row, "m"); row.gs:SetPoint("LEFT", COL.gs, 0); row.gs:SetWidth(34); row.gs:SetJustifyH("RIGHT"); row.gs:SetWordWrap(false)
     row.stat = Txt(row, "s"); row.stat:SetPoint("LEFT", COL.stat, 0); row.stat:SetWidth(68); row.stat:SetJustifyH("RIGHT"); row.stat:SetWordWrap(false)
     row.ep = Txt(row, "s", 0.64, 0.21, 0.93); row.ep:SetPoint("LEFT", COL.ep, 0); row.ep:SetWidth(28); row.ep:SetJustifyH("CENTER")
-    row.msg = Txt(row, "s", 0.78, 0.78, 0.78); row.msg:SetPoint("LEFT", COL.note, 0); row.msg:SetWidth(206); row.msg:SetWordWrap(false)
+    row.loc = Txt(row, "s"); row.loc:SetPoint("LEFT", COL.loc, 0); row.loc:SetWidth(104); row.loc:SetWordWrap(false)
+    row.msg = Txt(row, "s", 0.78, 0.78, 0.78); row.msg:SetPoint("LEFT", COL.note, 0); row.msg:SetWidth(198); row.msg:SetWordWrap(false)
     row.why = Txt(row, "s", 0.55, 0.85, 0.55); row.why:SetPoint("LEFT", COL.why, 0); row.why:SetWidth(68); row.why:SetWordWrap(false)
     row.tell = Btn(row, 56, 18, "Whisper", function() if row.c then G.Tell(row.c) end end); row.tell:SetPoint("LEFT", COL.tell, 0)
     row.inv = Btn(row, 46, 18, "Invite", function() if row.c then G.Approve(row.c) end end); row.inv:SetPoint("LEFT", COL.inv, 0)
@@ -1248,6 +1296,7 @@ function G.Build()
       GameTooltip:SetOwner(s, "ANCHOR_RIGHT")
       GameTooltip:AddLine(s.c.name .. (s.c.class and (" (" .. s.c.class:lower() .. ")") or ""))
       if s.c.acts and s.c.acts ~= "" then GameTooltip:AddLine("Signed up for: " .. s.c.acts, 1, 0.82, 0, true) end
+      if s.c.area then GameTooltip:AddLine("Location: " .. s.c.area, 0.9, 0.9, 0.9, true) end
       if s.c.title then GameTooltip:AddLine("Title: " .. s.c.title, 0.9, 0.9, 0.9, true) end
       if s.c.note and G.Unreadable(s.c.note) then GameTooltip:AddLine("Note: the game can't show it", 0.5, 0.5, 0.5)
       elseif s.c.note then GameTooltip:AddLine("Note: " .. s.c.note, 0.9, 0.9, 0.9, true)
@@ -1277,10 +1326,10 @@ function G.Build()
 
   -- messages (editable): {name} {dungeon} {extra} {key} {need} {keyprio}
   local wl = Txt(f, "s", 0.6, 0.6, 0.6); wl:SetPoint("BOTTOMLEFT", 12, 72); wl:SetText("Whisper")
-  G.wBox = Box(f, 840, function() return G.DB().wtpl or G.DEF_W end, function(v) G.DB().wtpl = (v ~= "" and v ~= G.DEF_W) and v or nil end)
+  G.wBox = Box(f, 940, function() return G.DB().wtpl or G.DEF_W end, function(v) G.DB().wtpl = (v ~= "" and v ~= G.DEF_W) and v or nil end)
   G.wBox:SetPoint("BOTTOMLEFT", 70, 68)
   G.wReset = Btn(f, 50, 18, "Reset", function() G.DB().wtpl = nil; G.wBox.Reload(); G.Dirty() end); G.wReset:SetPoint("LEFT", G.wBox, "RIGHT", 4, 0)
-  G.preview = Txt(f, "s", 0.55, 0.75, 1); G.preview:SetPoint("BOTTOMLEFT", 12, 42); G.preview:SetWidth(960); G.preview:SetWordWrap(false)
+  G.preview = Txt(f, "s", 0.55, 0.75, 1); G.preview:SetPoint("BOTTOMLEFT", 12, 42); G.preview:SetWidth(1060); G.preview:SetWordWrap(false)
 
   -- actions
   G.wsBtn = Btn(f, 170, 22, "", function() G.WhisperSelected() end); G.wsBtn:SetPoint("BOTTOMLEFT", 12, 12)
@@ -1384,6 +1433,7 @@ function G.Fill()
       row.class:SetText(ClassText(c.class))
       local gtxt, stxt, etxt = G.GearCell(c)
       row.gear:SetText(gtxt); row.gs:SetText(G.GSText(c)); row.stat:SetText(stxt); row.ep:SetText(etxt)
+      row.loc:SetText(c.area and ((G.Near(c) and "|cff66ff66" or "|cffbbbbbb") .. c.area .. "|r") or "|cff777777not known|r")
       row.msg:SetText(c.note and G.Unreadable(c.note) and "|cff777777note can't be shown|r" or c.note or ("|cff777777" .. (c.msg or c.reply or "") .. "|r"))
       row.why:SetText(G.StatusText(c) or c.why or "")
       local inGroup = G.Members()[c.name] and true or false
@@ -1410,6 +1460,7 @@ function G.Fill()
   elseif asked then G.gearBtn:SetText(("|cff66ff66>> Load gear (%d) <<|r"):format(miss))
   else G.gearBtn:SetText(("Get gear (%d new)"):format(miss)) end
   G.f60Chk:SetChecked(g.f60 and true or false); G.fDistChk:SetChecked(g.fDistinct and true or false); G.fKeyChk:SetChecked(g.fKey and true or false)
+  G.fNearChk:SetChecked(g.fNear and true or false)
   for r, cb in pairs(G.fRoleChk) do cb:SetChecked(not (g.fRole and g.fRole[r] == false)) end
   G.hiddenT:SetText((G.hidden or 0) > 0 and ("(" .. G.hidden .. " hidden)") or "")
   G.wsBtn:SetText(("Whisper selected (%d)"):format(nsel)); G.wiBtn:SetText(("Whisper + invite (%d)"):format(nsel))

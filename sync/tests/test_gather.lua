@@ -92,4 +92,22 @@ G.Members = function() return { Joined = "party1" } end; UnitClass = function() 
 eq(names(), "Joined Stays Waits", "group members stay"); G.Members = function() return {} end
 res, info = {}, {}; G.GFSearch(); list(31, "Stays"); list(32, "Asked"); G.OnGFResults()
 eq(names(), "Asked Stays Waits", "listed again"); eq(G.cands.Asked.state, "declined", "history kept")
+
+-- location: the zone of the entrance or inside it, taken from the listing and kept fresh
+local area = { [41] = "Eastern Plaguelands", [42] = "Stratholme", [43] = "Ironforge" }
+C_LFGList.GetSearchResultPlayerInfo = function(id) return { assignedRole = "TANK", classFilename = "WARRIOR", level = 60, areaName = area[id] } end
+local inst = "Stratholme (Service Gate)"
+G.T = function() return { name = inst, size = 5, tank = 1, heal = 1, dps = 3, words = {}, cat = 2, actId = 1603 } end
+G.cands, res, info = {}, {}, {}
+G.GFSearch(); list(41, "Entrance"); list(42, "Inside"); list(43, "Far"); list(44, "Unknown"); G.OnGFResults()
+eq(names(), "Entrance Far Inside Unknown", "location filter off")
+G.DB().fNear = true
+eq(names(), "Entrance Inside", "near Stratholme"); eq(G.hidden, 2, "hidden by location")
+area[43] = "Eastern Plaguelands"; G.Tick(); eq(names(), "Entrance Far Inside", "moved")
+ask("Far", "declined"); area[43] = "Ironforge"; G.Tick(); eq(names(), "Entrance Inside", "also those already asked")
+inst = "Hall of Thanes"; eq(names(), "Far", "another instance")
+inst = "Somewhere New"; eq(names(), "Entrance Far Inside Unknown", "zone not known: no filter")
+local function near(i, a) inst = i; return G.Near({ area = a }) end
+eq(near("Upper Blackrock Spire", "Burning Steppes"), true, "UBRS"); eq(near("Upper Blackrock Spire", "Blackrock Spire"), true, "inside UBRS")
+eq(near("Wailing Caverns", "Barrens"), true, "with or without The"); eq(near("Scholomance", "Eastern Plaguelands"), false, "next zone")
 print("gather ok")

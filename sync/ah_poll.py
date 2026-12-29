@@ -4,11 +4,10 @@ Downloads our Alliance house and the paired neutral house from the Battle.net AP
 a new snapshot, into raw/<day>/<key>_<stamp>.json.gz: the same names and layout as the Windows poller.
 The client secret is never printed or logged.
 """
-import base64, datetime, email.utils, gzip, json, os, re, shutil, time, urllib.error, urllib.request
+import base64, datetime, email.utils, gzip, json, os, re, time, urllib.error, urllib.request
 
 REGION, RULESET, HOUSE, NEUTRAL = 'eu', 2, 111, 117
 TOKEN_URL = 'https://oauth.battle.net/token'
-KEEP_DAYS = 60
 RAW_NAME = re.compile(r'^(?:neutral_)?(?:items|commodities)_(\d{8})-\d{6}\.json\.gz$')
 
 
@@ -117,14 +116,6 @@ class Poller:
                 self.log('new %s snapshot, published %s UTC, %.1f MB' % (key, stamp, len(body) / 1e6))
             state[key] = lm
             write_atomic(self.state_file, json.dumps(state).encode())
-        self.prune()
         if errors:
             raise RuntimeError('; '.join(errors))
         return new
-
-    def prune(self):
-        cut = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=KEEP_DAYS)).strftime('%Y%m%d')
-        for d in os.listdir(self.raw) if os.path.isdir(self.raw) else []:
-            if re.fullmatch(r'\d{8}', d) and d < cut:
-                shutil.rmtree(os.path.join(self.raw, d))
-                self.log('removed raw snapshots of %s (older than %d days)' % (d, KEEP_DAYS))

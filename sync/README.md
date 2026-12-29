@@ -15,8 +15,19 @@ network: each sends its saved file after every `/reload` or logout, and gets bac
 |---|---|
 | `db/play.sqlite` | your mails, posts, crafts, gold and settings from every machine, merged without double counting |
 | `db/fp.sqlite` | the auction database (`tools/fpdb/schema.sql`), with the merged activity in the `my_*` tables |
-| `raw/` | auction snapshots, 60 days |
+| `db/neutral.sqlite` | the same for the neutral auction house |
+| `raw/` | the downloads from Battle.net |
 | `inbox/` | the last 30 saved files of each machine |
+
+### Packing
+
+With `{"pack": true}` in `~/ForeverPlanData/config.json`, auctions are packed about 8 times smaller a week after they were first seen, and hourly prices
+after a month. Each day of downloads is then rebuilt from the packed data and compared with the files. With `"keep_raw_days": 14` as well, downloads
+older than that are deleted, but only those that were rebuilt exactly. Without it nothing is deleted.
+Once packing has started, snapshots older than the newest one in the database are kept as files but not added to it.
+
+Every auction of an item, packed or not: `python3 tools/fpdb/pack.py ~/ForeverPlanData/db/fp.sqlite --item 13468 --days 90`.
+In Python: `pack.item_auctions(db, item)` and `pack.item_hours(db, item)`.
 
 ## Set up
 
@@ -75,5 +86,6 @@ The connection is plain HTTP with a secret token, meant for the home network. Do
 ## Tests
 ```
 python3 sync/tests/test_sync.py
+python3 sync/tests/test_pack.py
 lua5.1 sync/tests/test_addon.lua
 ```

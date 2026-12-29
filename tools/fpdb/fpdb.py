@@ -103,14 +103,17 @@ def load_active(db, kind, src):
     return st, max(obs)
 
 
-def ingest_api(db, raw_dir, log=print):
+def ingest_api(db, raw_dir, log=print, prefix=''):
+    """prefix 'neutral_': the neutral house, which has a database of its own"""
     V = Variants(db)
     done = {r[0] for r in db.execute('SELECT file FROM observation WHERE file IS NOT NULL')}
     commodity_items = set()
     for kind, src in (('c', 'api_commodities'), ('i', 'api_items')):
-        pat = 'commodities_*.json.gz' if kind == 'c' else 'items_*.json.gz'
+        pat = prefix + ('commodities_*.json.gz' if kind == 'c' else 'items_*.json.gz')
         files = sorted((file_time(f), f) for f in glob.glob(os.path.join(raw_dir, '*', pat)))
-        files = [(t, f) for t, f in files if os.path.relpath(f, raw_dir) not in done]
+        # snapshots go in by time; one that turns up late would break the auctions' first and last times
+        last = db.execute('SELECT MAX(taken_at) FROM observation WHERE source=?', (src,)).fetchone()[0] or 0
+        files = [(t, f) for t, f in files if t > last and os.path.relpath(f, raw_dir) not in done]
         if not files:
             continue
         active, prev_obs = load_active(db, kind, src)

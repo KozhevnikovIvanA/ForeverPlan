@@ -13,13 +13,13 @@ It 1) polls the auction house every 5 minutes, 2) receives each machine's saved 
 Only this process writes the databases. The machines send files to it, so a database is never opened over the network.
 """
 import argparse, gzip, hashlib, hmac, io, json, logging, logging.handlers, os, plistlib, re, secrets, shutil
-import socket, subprocess, sys, threading, time, urllib.parse, urllib.request
+import socket, sqlite3, subprocess, sys, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path[:0] = [HERE, os.path.join(REPO, 'tools', 'fpdb')]
-import ah_poll, fpdb, luasv, play
+import ah_poll, fpdb, luasv, pack, play
 
 PORT = 8765
 DATA = os.path.expanduser(os.environ.get('FP_DATA', '~/ForeverPlanData'))
@@ -178,17 +178,19 @@ class Mini:
                 os._exit(0)                          # launchd starts it again
 
     def ingest_market(self):
-        """new raw snapshots -> fp.sqlite. Old snapshots arriving late mean the auction tables are rebuilt in order."""
+        """new raw snapshots -> fp.sqlite. Old snapshots arriving late mean the auction tables are rebuilt in order,
+        as long as nothing is packed yet; after that they are left out."""
         if time.time() - self.last_raw < QUIET_S:
             return 'waiting for the snapshot archive to finish uploading'
         db = fpdb.connect(p('db', 'fp.sqlite'))
         try:
             db.execute('PRAGMA busy_timeout=60000')
+            packed = pack.has_packs(db)
             for src, key in (('api_commodities', 'commodities_'), ('api_items', 'items_')):
                 last = db.execute('SELECT MAX(taken_at) FROM observation WHERE source=?', (src,)).fetchone()[0]
                 have = {os.path.basename(r[0]) for r in db.execute('SELECT file FROM observation WHERE source=?', (src,))}
                 late = [f for f in self.raw_names() if f.startswith(key) and f not in have and last and fpdb.file_time(f) < last]
-                if late:
+                if late and not packed:
                     log.info('%d older snapshots arrived: rebuilding the auction tables from the raw files', len(late))
                     for t in ('auction', 'auction_change', 'auction_dup', 'auction_gap', 'item_hour', 'variant'):
                         db.execute('DELETE FROM ' + t)
@@ -196,6 +198,7 @@ class Mini:
                     db.commit()
                     break
             fpdb.ingest_api(db, p('raw'), log=lambda m: log.debug(m))
+            self.ingest_neutral()
             for c in sorted(os.listdir(p('inbox'))):
                 files = sorted(os.listdir(p('inbox', c)))
                 if files and self.info.get('catalog_' + c) != files[-1]:
@@ -211,6 +214,61 @@ class Mini:
         finally:
             db.close()
         return 'ok'
+
+    def ingest_neutral(self):
+        """the neutral house, in a database of its own so that its prices never mix with ours"""
+        db = fpdb.connect(p('db', 'neutral.sqlite'))
+        try:
+            fpdb.ingest_api(db, p('raw'), log=lambda m: log.debug(m), prefix='neutral_')
+        finally:
+            db.close()
+
+    def tidy(self):
+        """pack finished auctions and check a day of downloads against the packed data; then, where config.json allows it,
+        delete checked downloads. config.json: {"pack": true, "keep_raw_days": 14}"""
+        cfg = ah_poll.read_json(p('config.json'), {})
+        if not cfg.get('pack') or time.time() - self.last_raw < QUIET_S:
+            return
+        for name in ('fp.sqlite', 'neutral.sqlite'):
+            f = p('db', name)
+            for args in ([], ['--verify', p('raw')]):
+                r = subprocess.run(['nice', '-n', '10', sys.executable, os.path.join(REPO, 'tools', 'fpdb', 'pack.py'), f] + args,
+                                   capture_output=True, text=True, timeout=6 * 3600)
+                out = r.stdout.strip()
+                if out and not out.startswith('0 of 0 '):
+                    log.info('%s: %s', name, out.replace('\n', '; '))
+                if r.returncode:
+                    raise RuntimeError('packing %s: %s' % (name, (r.stderr.strip() or out)[-300:]))
+            if cfg.get('keep_raw_days'):
+                self.prune(f, max(4, int(cfg['keep_raw_days'])))
+
+    def prune(self, f, days):
+        """delete downloads older than this, but only those that were rebuilt exactly from the packed data"""
+        db, n = fpdb.connect(f), 0
+        try:
+            for (rel,) in db.execute('SELECT file FROM observation WHERE verified=2 AND taken_at<?', (time.time() - days * 86400,)):
+                if os.path.exists(p('raw', rel)):
+                    os.remove(p('raw', rel))
+                    n += 1
+        finally:
+            db.close()
+        for d in os.listdir(p('raw')):
+            if os.path.isdir(p('raw', d)) and not os.listdir(p('raw', d)):
+                os.rmdir(p('raw', d))
+        if n:
+            log.info('deleted %d downloads older than %d days; the database can rebuild them', n, days)
+
+    def known_raw(self):
+        """names of all snapshots this Mac has, as files or only in the databases"""
+        names = set(self.raw_names())
+        for name in ('fp.sqlite', 'neutral.sqlite'):
+            if os.path.exists(p('db', name)):
+                db = sqlite3.connect(p('db', name), timeout=60)
+                try:
+                    names |= {os.path.basename(r[0]) for r in db.execute("SELECT file FROM observation WHERE source LIKE 'api_%'")}
+                finally:
+                    db.close()
+        return sorted(names)
 
     def build_market(self):
         """Market.lua from the last 72 snapshots, with the recipes known on any machine"""
@@ -263,6 +321,8 @@ class Mini:
                 if self.info['database']['state'] == 'ok' and time.time() - self.market_t > MARKET_S and newest > self.market_t and self.build_market():
                     self.market_t = time.time()
                     self.info['market'] = int(self.market_t)
+                if self.info['database']['state'] == 'ok':
+                    self.tidy()
             except Exception as e:
                 self.info['database'] = {'t': int(time.time()), 'error': str(e)[:300]}
                 log.exception('database work failed')
@@ -332,7 +392,7 @@ class Handler(BaseHTTPRequestHandler):
                 save_key(body.decode())
                 return self.reply(200, {'ok': True})
             if (method, u.path) == ('GET', '/v1/raw'):
-                return self.reply(200, '\n'.join(self.mini.raw_names()).encode())
+                return self.reply(200, '\n'.join(self.mini.known_raw()).encode())
             if (method, u.path) == ('POST', '/v1/raw'):
                 self.mini.put_raw(q.get('name', ''), body)
                 return self.reply(200, {'ok': True})

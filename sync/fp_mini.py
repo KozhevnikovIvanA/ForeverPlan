@@ -420,6 +420,7 @@ def run(port=PORT):
         log.addHandler(h)
     log.setLevel(logging.INFO)
     Handler.mini = m = Mini()
+    ThreadingHTTPServer.request_queue_size = 64      # the default of 5 can refuse connections while the database work keeps Python busy
     srv = ThreadingHTTPServer(('0.0.0.0', port), Handler)
     srv.daemon_threads = True
     for loop in (m.poll_loop, m.work_loop):

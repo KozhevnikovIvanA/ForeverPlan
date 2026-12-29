@@ -164,7 +164,7 @@ def pack(db, now=None, log=print):
         v = pack_variants(db)
         log('%d auctions, %d hourly prices and %d item descriptions packed' % (n, h, v))
         free, pages = db.execute('PRAGMA freelist_count').fetchone()[0], db.execute('PRAGMA page_count').fetchone()[0]
-        if free > pages / 2 and free > 25000:                 # give the space of the first big run back
+        if free > pages / 4 and free > 25000:                 # give the space of the first big run back
             db.execute('VACUUM')
             db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
     return n

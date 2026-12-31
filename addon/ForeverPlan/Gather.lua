@@ -374,7 +374,7 @@ function G.OnSystem(text)
 end
 
 -- ---------- gear ----------
--- Looked up on the PC by ForeverPlanData\api\fp_gear.ps1 (Battle.net profile API), loaded from GatherGear.lua on /reload.
+-- Looked up in the Battle.net profile API on the Mac (sync/gear.py) or the PC (api\fp_gear.ps1), loaded from GatherGear.lua on /reload.
 -- The API gives no item levels, so gear is judged by role stats summed over the equipped items.
 local CASTER = { MAGE = true, WARLOCK = true }
 local MELEE = { WARRIOR = true, ROGUE = true, HUNTER = true }
@@ -955,7 +955,7 @@ function G.GearStatus()
     n = n + 1
     if G.GearOf(c) then known = known + 1 else waiting = waiting + 1 end
   end
-  if not ForeverPlanGatherGear then return "|cffffcc00Gear: no data yet|r (PC script, then /reload twice)" end
+  if not ForeverPlanGatherGear then return "|cffffcc00Gear: no data yet|r (press Get gear)" end
   local s = ("Gear %d/%d, data %s old"):format(known, n, ago(ForeverPlanGatherGear.t))
   -- how many are still waiting is on the Get gear button above
   return s
@@ -1096,7 +1096,7 @@ function G.Build()
   -- row 3: where people come from
   G.gfBtn = Btn(f, 150, 20, "Search Group Finder", G.GFSearch); G.gfBtn:SetPoint("TOPLEFT", 12, -82)
   G.srcT = Txt(f, "s", 0.8, 0.8, 0.8); G.srcT:SetPoint("LEFT", G.gfBtn, "RIGHT", 10, 0); G.srcT:SetWidth(430)
-  -- gear round trip in one button: saves the names, reloads; the PC script answers in a few seconds; click again to load
+  -- gear round trip in one button: saves the names, reloads; the lookup answers in a few seconds; click again to load
   G.gearBtn = Btn(f, 170, 20, "", function()
     G.DB().gearAskT = time()
     local reload = (C_UI and C_UI.Reload) or ReloadUI
@@ -1105,7 +1105,7 @@ function G.Build()
   G.gearBtn:SetPoint("TOPRIGHT", -14, -82)
   G.gearBtn:SetScript("OnEnter", function(s)
     GameTooltip:SetOwner(s, "ANCHOR_BOTTOM"); GameTooltip:AddLine("Gear lookup")
-    GameTooltip:AddLine("Reloads the UI so the PC script sees the names (it looks up about 25 per second). Click again a few seconds later to load what it found.", 0.9, 0.9, 0.9, true)
+    GameTooltip:AddLine("Reloads the UI so the names can be looked up (about 25 per second). Click again a few seconds later to load what it found.", 0.9, 0.9, 0.9, true)
     GameTooltip:Show()
   end)
   G.gearBtn:SetScript("OnLeave", function() GameTooltip:Hide() end); G.srcT:SetWordWrap(false)
@@ -1349,8 +1349,9 @@ function G.Fill()
   local miss = 0
   for _, c in pairs(G.cands) do if not G.GearOf(c) then miss = miss + 1 end end
   local asked = g.gearAskT and time() - g.gearAskT < 300
-  -- after "Get gear" the PC script needs a few seconds from this reload; count them down, then light the button
-  local wait = asked and math.ceil(6 - (GetTime() - (G.loadT or 0))) or 0
+  -- after "Get gear" the lookup needs a few seconds from this reload; count them down, then light the button
+  local need = IsMacClient and IsMacClient() and 1 + miss / 40 or 3 + miss / 25     -- the Mac's lookup is faster than the PC's
+  local wait = asked and math.ceil(need - (GetTime() - (G.loadT or 0))) or 0
   if not asked then g.gearAskT = nil end
   if miss == 0 then g.gearAskT = nil; G.gearBtn:SetText("|cff66ff66Gear up to date|r")
   elseif asked and wait > 0 then G.gearBtn:SetText(("Looking up %d... %ds"):format(miss, wait))

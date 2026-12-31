@@ -24,7 +24,7 @@ if a.raw:
 if a.sv:
     d = fpdb.load_sv(a.sv)
     fpdb.ingest_sv(db, d)
-    sk = {p: v[0] for p, v in ((d.get('chars') or {}).get(fpdb.CHAR, {}).get('skills') or {}).items() if isinstance(v, list)}
+    sk = {p: v[0] for p, v in ((d.get('chars') or {}).get(fpdb.char_key(d), {}).get('skills') or {}).items() if isinstance(v, list)}
     if sk:
         a.skills = json.dumps(sk)
 if a.recipes:

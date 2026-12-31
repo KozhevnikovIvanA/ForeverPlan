@@ -2,7 +2,7 @@
 ## Title: ForeverPlan
 ## Notes: AH scan export, Claude-written Plan.lua, one-press "next action" for buying, posting and crafting.
 ## Author: Ivan
-## Version: 0.18.0
+## Version: 0.63.0
 ## SavedVariables: ForeverPlanDB, ForeverPlanDiag
 
 Diag.lua
@@ -17,3 +17,5 @@ Lab.lua
 HealColor.lua
 Keys.lua
 GatherGear.lua
+SyncData.lua
+Sync.lua
